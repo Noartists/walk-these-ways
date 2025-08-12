@@ -916,8 +916,8 @@ class LeggedRobot(BaseTask):
             [torch.Tensor]: Torques sent to the simulation
         """
         # pd controller
-        actions_scaled = actions[:, :12] * self.cfg.control.action_scale
-        actions_scaled[:, [0, 3, 6, 9]] *= self.cfg.control.hip_scale_reduction  # scale down hip flexion range
+        actions_scaled = actions * self.cfg.control.action_scale
+        actions_scaled[:, [0, 4, 8, 12]] *= self.cfg.control.hip_scale_reduction  # scale down hip flexion range
 
         if self.cfg.domain_rand.randomize_lag_timesteps:
             self.lag_buffer = self.lag_buffer[1:] + [actions_scaled.clone()]
@@ -1247,15 +1247,15 @@ class LeggedRobot(BaseTask):
                                 joint_vel.unsqueeze(-1),
                                 joint_vel_last.unsqueeze(-1),
                                 joint_vel_last_last.unsqueeze(-1)), dim=-1)
-                torques = actuator_network(xs.view(self.num_envs * 12, 6))
-                return torques.view(self.num_envs, 12)
+                torques = actuator_network(xs.view(self.num_envs * 16, 6))
+                return torques.view(self.num_envs, 16)
 
             self.actuator_network = eval_actuator_network
 
-            self.joint_pos_err_last_last = torch.zeros((self.num_envs, 12), device=self.device)
-            self.joint_pos_err_last = torch.zeros((self.num_envs, 12), device=self.device)
-            self.joint_vel_last_last = torch.zeros((self.num_envs, 12), device=self.device)
-            self.joint_vel_last = torch.zeros((self.num_envs, 12), device=self.device)
+            self.joint_pos_err_last_last = torch.zeros((self.num_envs, 16), device=self.device)
+            self.joint_pos_err_last = torch.zeros((self.num_envs, 16), device=self.device)
+            self.joint_vel_last_last = torch.zeros((self.num_envs, 16), device=self.device)
+            self.joint_vel_last = torch.zeros((self.num_envs, 16), device=self.device)
 
     def _init_custom_buffers__(self):
         # domain randomization properties
@@ -1510,6 +1510,13 @@ class LeggedRobot(BaseTask):
         self.num_dof = self.gym.get_asset_dof_count(self.robot_asset)
         self.num_actuated_dof = self.num_actions
         self.num_bodies = self.gym.get_asset_rigid_body_count(self.robot_asset)
+        print(f"=== Asset Loading Debug ===")
+        print(f"URDF file: {asset_file}")
+        print(f"Asset DOF count from URDF: {self.num_dof}")
+        print(f"Config num_actions: {self.num_actions}")
+        print(f"Set num_actuated_dof: {self.num_actuated_dof}")
+        print(f"collapse_fixed_joints: {self.cfg.asset.collapse_fixed_joints}")
+        print("="*30)
         dof_props_asset = self.gym.get_asset_dof_properties(self.robot_asset)
         rigid_shape_props_asset = self.gym.get_asset_rigid_shape_properties(self.robot_asset)
 
@@ -1607,6 +1614,8 @@ class LeggedRobot(BaseTask):
         self.video_frames_eval = []
         self.complete_video_frames = []
         self.complete_video_frames_eval = []
+        print("URDF DOF count:", self.num_dof)
+        print("DOF names:", self.dof_names)
 
     def render(self, mode="rgb_array"):
         assert mode == "rgb_array"

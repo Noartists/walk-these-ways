@@ -94,7 +94,7 @@ def play_go1(headless=True):
     import glob
     import os
 
-    label = "gait-conditioned-agility/pretrain-v0/train"
+    label = "gait-conditioned-agility/2025-08-01/train"
 
     env, policy = load_env(label, headless=headless)
 

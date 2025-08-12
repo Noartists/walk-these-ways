@@ -5,7 +5,7 @@ def train_go1(headless=True):
     import torch
 
     from go1_gym.envs.base.legged_robot_config import Cfg
-    from go1_gym.envs.go1.go1_config import config_go1
+    from go1_gym.envs.go1.go2w_config import config_go2w
     from go1_gym.envs.go1.velocity_tracking import VelocityTrackingEasyEnv
 
     from ml_logger import logger
@@ -16,7 +16,7 @@ def train_go1(headless=True):
     from go1_gym_learn.ppo_cse.ppo import PPO_Args
     from go1_gym_learn.ppo_cse import RunnerArgs
 
-    config_go1(Cfg)
+    config_go2w(Cfg)
 
     Cfg.commands.num_lin_vel_bins = 30
     Cfg.commands.num_ang_vel_bins = 30
@@ -83,8 +83,8 @@ def train_go1(headless=True):
     Cfg.commands.num_commands = 15
     Cfg.env.observe_two_prev_actions = True
     Cfg.env.observe_yaw = False
-    Cfg.env.num_observations = 70
-    Cfg.env.num_scalar_observations = 70
+    Cfg.env.num_observations = 86
+    Cfg.env.num_scalar_observations = 86
     Cfg.env.observe_gait_commands = True
     Cfg.env.observe_timing_parameter = False
     Cfg.env.observe_clock_inputs = True
@@ -213,7 +213,7 @@ def train_go1(headless=True):
     env = HistoryWrapper(env)
     gpu_id = 0
     runner = Runner(env, device=f"cuda:{gpu_id}")
-    runner.learn(num_learning_iterations=100000, init_at_random_ep_len=True, eval_freq=100)
+    runner.learn(num_learning_iterations=1000, init_at_random_ep_len=True, eval_freq=100)
 
 
 if __name__ == '__main__':

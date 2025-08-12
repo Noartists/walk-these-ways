@@ -11,7 +11,7 @@ class Cfg(PrefixProto, cli=False):
         # if not None a privilige_obs_buf will be returned by step() (critic obs for assymetric training). None is returned otherwise
         num_privileged_obs = 18
         privileged_future_horizon = 1
-        num_actions = 12
+        num_actions = 16
         num_observation_history = 15
         env_spacing = 3.  # not used with heightfields/trimeshes
         send_timeouts = True  # send time out information to the algorithm
