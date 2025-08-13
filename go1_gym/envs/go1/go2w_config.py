@@ -64,7 +64,7 @@ def config_go2w(Cnfg: Union[Cfg, Meta]):
     _.action_rate = -0.01
     _.dof_pos_limits = -10.0
     _.orientation = -5.
-    _.base_height = -30.
+    _.base_height = -5.
 
     _ = Cnfg.terrain
     _.mesh_type = 'trimesh'
