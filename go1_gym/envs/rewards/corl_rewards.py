@@ -44,7 +44,9 @@ class CoRLRewards:
 
     def _reward_action_rate(self):
         # Penalize changes in actions
-        return torch.sum(torch.square(self.env.last_actions - self.env.actions), dim=1)
+        action_diff = self.env.actions - self.env.last_actions
+        action_diff[:, self.env.wheel_indices] = 0
+        return torch.sum(torch.square(action_diff), dim=1)
 
     def _reward_collision(self):
         # Penalize collisions on selected bodies
@@ -85,11 +87,15 @@ class CoRLRewards:
 
     def _reward_dof_pos(self):
         # Penalize dof positions
-        return torch.sum(torch.square(self.env.dof_pos - self.env.default_dof_pos), dim=1)
+        dof_err = self.env.dof_pos - self.env.default_dof_pos
+        dof_err[:, self.env.wheel_indices] = 0
+        return torch.sum(torch.square(dof_err), dim=1)
 
     def _reward_dof_vel(self):
         # Penalize dof velocities
-        return torch.sum(torch.square(self.env.dof_vel), dim=1)
+        dof_vel_modified = self.env.dof_vel.clone()
+        dof_vel_modified[:, self.env.wheel_indices] = 0
+        return torch.sum(torch.square(dof_vel_modified), dim=1)
 
     def _reward_action_smoothness_1(self):
         # Penalize changes in actions
@@ -139,6 +145,13 @@ class CoRLRewards:
 
         return torch.sum(rew_foot_impact_vel, dim=1)
 
+    def _reward_hip_action_l2(self):
+        # 只惩罚髋关节的动作
+        if hasattr(self.env, 'hip_indices'):
+            action_l2 = torch.sum(self.env.actions[:, self.env.hip_indices] ** 2, dim=1)
+            return action_l2
+        else:
+            return torch.zeros(self.env.num_envs, device=self.env.device)
 
     def _reward_collision(self):
         # Penalize collisions on selected bodies

@@ -47,6 +47,7 @@ def config_go2w(Cnfg: Union[Cfg, Meta]):
     _.foot_name = "foot"
     _.name = "go2w"
     _.wheel_name = ["foot"]
+    _.hip_names = ["FL_hip_joint", "FR_hip_joint", "RL_hip_joint", "RR_hip_joint"]
     _.penalize_contacts_on = ["thigh", "calf"]
     _.terminate_after_contacts_on = ["base", "Head"]
     _.self_collisions = 1  # 1 to disable, 0 to enable...bitwise filter

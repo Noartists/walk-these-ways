@@ -1616,7 +1616,39 @@ class LeggedRobot(BaseTask):
         self.complete_video_frames_eval = []
         print("URDF DOF count:", self.num_dof)
         print("DOF names:", self.dof_names)
-
+        if hasattr(self.cfg.asset, 'wheel_name'):
+            wheel_names = []
+            for name in self.cfg.asset.wheel_name:
+                wheel_names.extend([s for s in self.dof_names if name in s])
+            
+            self.wheel_indices = torch.zeros(len(wheel_names), dtype=torch.long, device=self.device, requires_grad=False)
+            for i in range(len(wheel_names)):
+                self.wheel_indices[i] = self.gym.find_actor_dof_handle(self.envs[0], self.actor_handles[0], wheel_names[i])
+            
+            print("###### wheel_name: ", wheel_names)
+            print("###### wheel_indices: ", self.wheel_indices.cpu().numpy().tolist())
+        else:
+            # 如果配置中没有定义轮子，创建空的索引
+            self.wheel_indices = torch.zeros(0, dtype=torch.long, device=self.device, requires_grad=False)
+            print("###### No wheel joints defined")
+        
+        # 识别髋关节
+        if hasattr(self.cfg.asset, 'hip_names'):
+            hip_names = []
+            for name in self.cfg.asset.hip_names:
+                hip_names.extend([s for s in self.dof_names if name in s])
+            
+            self.hip_indices = torch.zeros(len(hip_names), dtype=torch.long, device=self.device, requires_grad=False)
+            for i in range(len(hip_names)):
+                self.hip_indices[i] = self.gym.find_actor_dof_handle(self.envs[0], self.actor_handles[0], hip_names[i])
+            
+            print("###### hip_name: ", hip_names)
+            print("###### hip_indices: ", self.hip_indices.cpu().numpy().tolist())
+        else:
+            # 如果配置中没有定义髋关节，创建空的索引
+            self.hip_indices = torch.zeros(0, dtype=torch.long, device=self.device, requires_grad=False)
+            print("###### No hip joints defined")
+            
     def render(self, mode="rgb_array"):
         assert mode == "rgb_array"
         bx, by, bz = self.root_states[0, 0], self.root_states[0, 1], self.root_states[0, 2]
