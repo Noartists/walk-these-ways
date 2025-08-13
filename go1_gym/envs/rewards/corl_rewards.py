@@ -60,9 +60,9 @@ class CoRLRewards:
         return torch.sum(out_of_limits, dim=1)
 
     def _reward_stand_still(self):
-        dof_err = self.dof_pos - self.default_dof_pos
-        dof_err[:,self.wheel_indices] = 0
-        return torch.sum(torch.abs(dof_err), dim=1) * (torch.norm(self.commands[:, :2], dim=1) < 0.1)
+        dof_err = self.env.dof_pos - self.env.default_dof_pos
+        dof_err[:,self.env.wheel_indices] = 0
+        return torch.sum(torch.abs(dof_err), dim=1) * (torch.norm(self.env.commands[:, :2], dim=1) < 0.1)
 
     def _reward_jump(self):
         reference_heights = 0
@@ -72,9 +72,17 @@ class CoRLRewards:
         return reward
 
     def _reward_fly(self):
-        fly = torch.sum(self.contact_filt.float(), dim=-1) < 0.5
-        return fly * 1.0 * (self.episode_length_buf * self.dt > 0.5)
-
+        contact_forces = self.env.contact_forces[:, self.env.feet_indices, 2]  # z方向接触力
+        num_contacts = torch.sum((contact_forces > 1.0).float(), dim=-1)  # 接触力>1N的脚的数量
+        
+        # 如果接触脚数少于2只，就算"飞行"
+        is_flying = num_contacts < 2.0
+        
+        # 只在episode开始一段时间后才惩罚（避免初始化时的误判）
+        episode_length_condition = self.env.episode_length_buf * self.env.dt > 0.5
+        
+        return is_flying.float() * episode_length_condition.float()
+    
     def _reward_tracking_contacts_shaped_force(self):
         foot_forces = torch.norm(self.env.contact_forces[:, self.env.feet_indices, :], dim=-1)
         desired_contact = self.env.desired_contact_states
