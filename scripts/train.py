@@ -147,7 +147,8 @@ def train_go1(headless=True):
     Cfg.rewards.only_positive_rewards = False
     Cfg.rewards.only_positive_rewards_ji22_style = True
     Cfg.rewards.sigma_rew_neg = 0.02
-
+    Cfg.reward_scales.fly = -50.
+    Cfg.reward_scales.stand_still = -2.0
 
 
     Cfg.commands.lin_vel_x = [-1.0, 1.0]

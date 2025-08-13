@@ -59,12 +59,21 @@ class CoRLRewards:
         out_of_limits += (self.env.dof_pos - self.env.dof_pos_limits[:, 1]).clip(min=0.)
         return torch.sum(out_of_limits, dim=1)
 
+    def _reward_stand_still(self):
+        dof_err = self.dof_pos - self.default_dof_pos
+        dof_err[:,self.wheel_indices] = 0
+        return torch.sum(torch.abs(dof_err), dim=1) * (torch.norm(self.commands[:, :2], dim=1) < 0.1)
+
     def _reward_jump(self):
         reference_heights = 0
         body_height = self.env.base_pos[:, 2] - reference_heights
         jump_height_target = self.env.commands[:, 3] + self.env.cfg.rewards.base_height_target
         reward = - torch.square(body_height - jump_height_target)
         return reward
+
+    def _reward_fly(self):
+        fly = torch.sum(self.contact_filt.float(), dim=-1) < 0.5
+        return fly * 1.0 * (self.episode_length_buf * self.dt > 0.5)
 
     def _reward_tracking_contacts_shaped_force(self):
         foot_forces = torch.norm(self.env.contact_forces[:, self.env.feet_indices, :], dim=-1)
