@@ -78,7 +78,7 @@ class CoRLRewards:
 
     def _reward_fly(self):
         contact_forces = self.env.contact_forces[:, self.env.feet_indices, 2]  # z方向接触力
-        num_contacts = torch.sum((contact_forces > 1.0).float(), dim=-1)  # 接触力>1N的脚的数量
+        num_contacts = torch.sum((contact_forces > 0.5).float(), dim=-1)  # 接触力>1N的脚的数量
         
         # 如果接触脚数少于2只，就算"飞行"
         is_flying = num_contacts < 2.0

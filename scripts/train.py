@@ -114,7 +114,7 @@ def train_go1(headless=True):
 
     Cfg.commands.resampling_time = 10
 
-    Cfg.reward_scales.feet_slip = -0.04
+    Cfg.reward_scales.feet_slip = 0.0
     Cfg.reward_scales.action_smoothness_1 = -0.1
     Cfg.reward_scales.action_smoothness_2 = -0.1
     Cfg.reward_scales.dof_vel = -1e-4
@@ -147,7 +147,7 @@ def train_go1(headless=True):
     Cfg.rewards.only_positive_rewards = False
     Cfg.rewards.only_positive_rewards_ji22_style = True
     Cfg.rewards.sigma_rew_neg = 0.02
-    Cfg.reward_scales.fly = -50.
+    Cfg.reward_scales.fly = -1.
     Cfg.reward_scales.stand_still = -2.0
     Cfg.rewards.tracking_sigma = 0.4
 
