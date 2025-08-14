@@ -71,6 +71,11 @@ class CoRLRewards:
         reward = - torch.square(body_height - jump_height_target)
         return reward
 
+    def _reward_tracking_wheel_vel(self):
+        wheel_vel_error = torch.sum(torch.square(self.env.dof_vel[:, self.env.wheel_indices] - self.env.cfg.control.wheel_speed), dim=1)
+        return torch.exp(-wheel_vel_error/self.env.cfg.rewards.tracking_sigma)
+
+
     def _reward_fly(self):
         contact_forces = self.env.contact_forces[:, self.env.feet_indices, 2]  # z方向接触力
         num_contacts = torch.sum((contact_forces > 1.0).float(), dim=-1)  # 接触力>1N的脚的数量

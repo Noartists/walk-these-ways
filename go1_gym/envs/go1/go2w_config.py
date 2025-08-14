@@ -41,7 +41,8 @@ def config_go2w(Cnfg: Union[Cfg, Meta]):
     _.hip_scale_reduction = 0.5
     # decimation: Number of control action updates @ sim DT per policy DT
     _.decimation = 4
-
+    _.wheel_speed = 1
+    
     _ = Cnfg.asset
     _.file = '{MINI_GYM_ROOT_DIR}/resources/robots/go2w/urdf/go2w.urdf'
     _.foot_name = "foot"
