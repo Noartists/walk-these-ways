@@ -150,7 +150,7 @@ def train_go1(headless=True):
     Cfg.reward_scales.fly = -1.
     Cfg.reward_scales.stand_still = -2.0
     Cfg.rewards.tracking_sigma = 0.4
-
+    Cfg.reward_scales.adaptive_wheel_leg_cooperation = 3.0
     Cfg.commands.lin_vel_x = [-1.0, 1.0]
     Cfg.commands.lin_vel_y = [-0.6, 0.6]
     Cfg.commands.ang_vel_yaw = [-1.0, 1.0]

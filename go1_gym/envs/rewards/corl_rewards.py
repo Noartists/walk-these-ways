@@ -235,3 +235,36 @@ class CoRLRewards:
         reward = torch.sum(torch.square(err_raibert_heuristic), dim=(1, 2))
 
         return reward
+    def _reward_adaptive_wheel_leg_cooperation(self):
+        # """自适应轮腿合作奖励"""
+        x_vel = torch.abs(self.env.commands[:, 0])
+        y_vel = torch.abs(self.env.commands[:, 1])
+        yaw_vel = torch.abs(self.env.commands[:, 2])
+        
+        # 计算运动复杂度
+        motion_complexity = y_vel + yaw_vel  # 侧移和转向的复杂度
+        
+        # 基础轮子效率
+        wheel_reward = self._simple_wheel_efficiency() * (x_vel > 0.1).float()
+        
+        # 腿部协调奖励，随复杂度增加
+        leg_coordination = self._simple_leg_coordination() * motion_complexity
+        
+        # 防止冲突：前进时减少不必要的腿部运动
+        interference_penalty = torch.sum(torch.abs(self.env.dof_vel[:, :12]), dim=1) * x_vel * 0.05
+        
+        return wheel_reward + leg_coordination - interference_penalty
+
+    def _simple_wheel_efficiency(self):
+       # """简化的轮子效率计算"""
+        if hasattr(self.env, 'wheel_indices'):
+            wheel_vels = self.env.dof_vel[:, self.env.wheel_indices]
+            return torch.exp(-torch.var(wheel_vels, dim=1))  # 奖励轮子同步转动
+        return torch.zeros(self.env.num_envs, device=self.env.device)
+
+    def _simple_leg_coordination(self):
+       # """简化的腿部协调计算"""
+        if hasattr(self.env, 'hip_indices'):
+            hip_actions = self.env.actions[:, self.env.hip_indices]
+            return torch.exp(-torch.var(hip_actions, dim=1))  # 奖励协调的髋关节动作
+        return torch.zeros(self.env.num_envs, device=self.env.device)

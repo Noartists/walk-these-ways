@@ -42,7 +42,7 @@ def config_go2w(Cnfg: Union[Cfg, Meta]):
     # decimation: Number of control action updates @ sim DT per policy DT
     _.decimation = 4
     _.wheel_speed = 1
-    
+
     _ = Cnfg.asset
     _.file = '{MINI_GYM_ROOT_DIR}/resources/robots/go2w/urdf/go2w.urdf'
     _.foot_name = "foot"
@@ -64,8 +64,10 @@ def config_go2w(Cnfg: Union[Cfg, Meta]):
     _.torques = -0.0001
     _.action_rate = -0.01
     _.dof_pos_limits = -10.0
-    _.orientation = -5.
+    _.orientation = -2.
     _.base_height = -5.
+    _.tracking_lin_vel = 3.
+    _.tracking_ang_vel = 1.5
 
     _ = Cnfg.terrain
     _.mesh_type = 'trimesh'
