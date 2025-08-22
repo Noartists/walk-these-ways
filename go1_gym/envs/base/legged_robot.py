@@ -918,12 +918,28 @@ class LeggedRobot(BaseTask):
         # pd controller
         actions_scaled = actions * self.cfg.control.action_scale
         actions_scaled[:, [0, 4, 8, 12]] *= self.cfg.control.hip_scale_reduction  # scale down hip flexion range
+        # ========== 关键修改：轮子特殊处理 ==========
+        wheel_indices = [3, 7, 11, 15]  # FL_foot, FR_foot, RL_foot, RR_foot
+        front_wheel_indices = [3, 7]    # FL_foot, FR_foot
+        rear_wheel_indices = [11, 15]   # RL_foot, RR_foot
+        leg_indices = [0, 1, 2, 4, 5, 6, 8, 9, 10, 12, 13, 14]
 
         if self.cfg.domain_rand.randomize_lag_timesteps:
             self.lag_buffer = self.lag_buffer[1:] + [actions_scaled.clone()]
             self.joint_pos_target = self.lag_buffer[0] + self.default_dof_pos
         else:
             self.joint_pos_target = actions_scaled + self.default_dof_pos
+
+        # 前轮：反转方向（减法）
+        self.joint_pos_target[:, front_wheel_indices] = self.dof_pos[:, front_wheel_indices] + actions_scaled[:, front_wheel_indices]
+        
+        # 后轮：正常方向（加法）
+        self.joint_pos_target[:, rear_wheel_indices] = self.dof_pos[:, rear_wheel_indices] - actions_scaled[:, rear_wheel_indices]
+            # 或者方案3：左右轮不同
+        # left_wheel_indices = [3, 11]   # FL_foot, RL_foot
+        # right_wheel_indices = [7, 15]  # FR_foot, RR_foot
+        # self.joint_pos_target[:, left_wheel_indices] = self.dof_pos[:, left_wheel_indices] + actions_scaled[:, left_wheel_indices]
+        # self.joint_pos_target[:, right_wheel_indices] = self.dof_pos[:, right_wheel_indices] - actions_scaled[:, right_wheel_indices]
 
         control_type = self.cfg.control.control_type
 
@@ -939,6 +955,7 @@ class LeggedRobot(BaseTask):
         elif control_type == "P":
             torques = self.p_gains * self.Kp_factors * (
                     self.joint_pos_target - self.dof_pos + self.motor_offsets) - self.d_gains * self.Kd_factors * self.dof_vel
+            
         else:
             raise NameError(f"Unknown controller type: {control_type}")
 

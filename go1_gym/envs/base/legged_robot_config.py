@@ -216,6 +216,7 @@ class Cfg(PrefixProto, cli=False):
         hip_scale_reduction = 1.0
         # decimation: Number of control action updates @ sim DT per policy DT
         decimation = 4
+        wheel_speed = 1
 
     class asset(PrefixProto, cli=False):
         file = ""

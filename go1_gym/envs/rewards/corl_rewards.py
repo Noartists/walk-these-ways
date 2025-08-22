@@ -10,17 +10,35 @@ class CoRLRewards:
 
     def load_env(self, env):
         self.env = env
-
     # ------------ reward functions----------------
+    def _classify_motion_mode(self):
+        x_vel = torch.abs(self.env.commands[:, 0])
+        y_vel = torch.abs(self.env.commands[:, 1])
+        yaw_vel = torch.abs(self.env.commands[:, 2])
+        wheel_mode = (x_vel > 0.2) & (y_vel < 0.1) & (yaw_vel < 0.1)
+        leg_mode = (y_vel > 0.1) | (yaw_vel > 0.1)
+        return wheel_mode, leg_mode
+
     def _reward_tracking_lin_vel(self):
         # Tracking of linear velocity commands (xy axes)
+        # 计算原始奖励
         lin_vel_error = torch.sum(torch.square(self.env.commands[:, :2] - self.env.base_lin_vel[:, :2]), dim=1)
-        return torch.exp(-lin_vel_error / self.env.cfg.rewards.tracking_sigma)
+        base_reward = torch.exp(-lin_vel_error / self.env.cfg.rewards.tracking_sigma)
+        # 动态权重调整
+        wheel_mode, leg_mode = self._classify_motion_mode()
+        weight = torch.where(wheel_mode, 5.0, 1.0)  # 轮子模式5倍权重，腿部模式基础权重
+        return base_reward * weight
 
     def _reward_tracking_ang_vel(self):
         # Tracking of angular velocity commands (yaw)
+        # 计算原始奖励
         ang_vel_error = torch.square(self.env.commands[:, 2] - self.env.base_ang_vel[:, 2])
-        return torch.exp(-ang_vel_error / self.env.cfg.rewards.tracking_sigma_yaw)
+        base_reward = torch.exp(-ang_vel_error / self.env.cfg.rewards.tracking_sigma_yaw)
+        # 动态权重调整
+        wheel_mode, leg_mode = self._classify_motion_mode()
+        weight = torch.where(leg_mode, 4.0, 1.0)  # 腿部模式4倍权重，轮子模式基础权重
+
+        return base_reward * weight
 
     def _reward_lin_vel_z(self):
         # Penalize z axis base linear velocity
@@ -32,7 +50,12 @@ class CoRLRewards:
 
     def _reward_orientation(self):
         # Penalize non flat base orientation
-        return torch.sum(torch.square(self.env.projected_gravity[:, :2]), dim=1)
+        # 计算原始奖励
+        base_reward = torch.sum(torch.square(self.env.projected_gravity[:, :2]), dim=1)
+        # 动态权重调整
+        wheel_mode, leg_mode = self._classify_motion_mode()
+        weight = torch.where(leg_mode, 2.5, 1.0)  # 腿部模式更严格的姿态控制
+        return base_reward * weight
 
     def _reward_torques(self):
         # Penalize torques
@@ -60,9 +83,14 @@ class CoRLRewards:
         return torch.sum(out_of_limits, dim=1)
 
     def _reward_stand_still(self):
+        # 计算原始奖励
         dof_err = self.env.dof_pos - self.env.default_dof_pos
         dof_err[:,self.env.wheel_indices] = 0
-        return torch.sum(torch.abs(dof_err), dim=1) * (torch.norm(self.env.commands[:, :2], dim=1) < 0.1)
+        base_reward = torch.sum(torch.abs(dof_err), dim=1) * (torch.norm(self.env.commands[:, :2], dim=1) < 0.1)
+        # 动态权重调整
+        wheel_mode, leg_mode = self._classify_motion_mode()
+        weight = torch.where(leg_mode, 3.0, 1.0)  # 腿部模式更强的静止要求
+        return base_reward * weight
 
     def _reward_jump(self):
         reference_heights = 0
@@ -79,15 +107,12 @@ class CoRLRewards:
     def _reward_fly(self):
         contact_forces = self.env.contact_forces[:, self.env.feet_indices, 2]  # z方向接触力
         num_contacts = torch.sum((contact_forces > 0.5).float(), dim=-1)  # 接触力>1N的脚的数量
-        
         # 如果接触脚数少于2只，就算"飞行"
         is_flying = num_contacts < 2.0
-        
         # 只在episode开始一段时间后才惩罚（避免初始化时的误判）
         episode_length_condition = self.env.episode_length_buf * self.env.dt > 0.5
-        
         return is_flying.float() * episode_length_condition.float()
-    
+
     def _reward_tracking_contacts_shaped_force(self):
         foot_forces = torch.norm(self.env.contact_forces[:, self.env.feet_indices, :], dim=-1)
         desired_contact = self.env.desired_contact_states
@@ -170,8 +195,12 @@ class CoRLRewards:
     def _reward_hip_action_l2(self):
         # 只惩罚髋关节的动作
         if hasattr(self.env, 'hip_indices'):
+            # 计算原始奖励
             action_l2 = torch.sum(self.env.actions[:, self.env.hip_indices] ** 2, dim=1)
-            return action_l2
+            # 动态权重调整
+            wheel_mode, leg_mode = self._classify_motion_mode()
+            weight = torch.where(wheel_mode, 10.0, 1.0)  # 轮子模式强限制，腿部模式弱限制
+            return action_l2 * weight
         else:
             return torch.zeros(self.env.num_envs, device=self.env.device)
 
@@ -235,35 +264,28 @@ class CoRLRewards:
         reward = torch.sum(torch.square(err_raibert_heuristic), dim=(1, 2))
 
         return reward
+    # ==================== 轮腿协调奖励函数 ====================
     def _reward_adaptive_wheel_leg_cooperation(self):
-        # """自适应轮腿合作奖励"""
-        x_vel = torch.abs(self.env.commands[:, 0])
-        y_vel = torch.abs(self.env.commands[:, 1])
-        yaw_vel = torch.abs(self.env.commands[:, 2])
-        
-        # 计算运动复杂度
-        motion_complexity = y_vel + yaw_vel  # 侧移和转向的复杂度
-        
-        # 基础轮子效率
-        wheel_reward = self._simple_wheel_efficiency() * (x_vel > 0.1).float()
-        
-        # 腿部协调奖励，随复杂度增加
-        leg_coordination = self._simple_leg_coordination() * motion_complexity
-        
-        # 防止冲突：前进时减少不必要的腿部运动
-        interference_penalty = torch.sum(torch.abs(self.env.dof_vel[:, :12]), dim=1) * x_vel * 0.05
-        
-        return wheel_reward + leg_coordination - interference_penalty
+        wheel_mode, leg_mode = self._classify_motion_mode()
+        reward = torch.zeros(self.env.num_envs, device=self.env.device)
+        # 轮子模式：奖励前进行为
+        if wheel_mode.any():
+            wheel_reward = self._simple_wheel_efficiency() * wheel_mode.float()
+            reward += wheel_reward * 0.5
+
+        # 腿部模式：奖励腿部协调行为
+        if leg_mode.any():
+            leg_reward = self._simple_leg_coordination() * leg_mode.float()
+            reward += leg_reward * 0.3
+        return reward
 
     def _simple_wheel_efficiency(self):
-       # """简化的轮子效率计算"""
         if hasattr(self.env, 'wheel_indices'):
             wheel_vels = self.env.dof_vel[:, self.env.wheel_indices]
             return torch.exp(-torch.var(wheel_vels, dim=1))  # 奖励轮子同步转动
         return torch.zeros(self.env.num_envs, device=self.env.device)
 
     def _simple_leg_coordination(self):
-       # """简化的腿部协调计算"""
         if hasattr(self.env, 'hip_indices'):
             hip_actions = self.env.actions[:, self.env.hip_indices]
             return torch.exp(-torch.var(hip_actions, dim=1))  # 奖励协调的髋关节动作

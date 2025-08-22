@@ -9,10 +9,12 @@ import pickle as pkl
 
 from go1_gym.envs import *
 from go1_gym.envs.base.legged_robot_config import Cfg
-from go1_gym.envs.go1.go1_config import config_go1
+from go1_gym.envs.go1.go2w_config import config_go2w
 from go1_gym.envs.go1.velocity_tracking import VelocityTrackingEasyEnv
 
 from tqdm import tqdm
+
+config_go2w(Cfg)
 
 def load_policy(logdir):
     body = torch.jit.load(logdir + '/checkpoints/body_latest.jit')
@@ -25,12 +27,18 @@ def load_policy(logdir):
         action = body.forward(torch.cat((obs["obs_history"].to('cpu'), latent), dim=-1))
         info['latent'] = latent
         return action
+        # h = obs["obs_history"].to(device)
+        # z = adaptation_module(h)
+        # raw = body(torch.cat((h, z), dim=-1))   # [B, 16]
 
+        # # 关键：把策略输出压到 [-1, 1]，与训练端一致
+        # act = torch.tanh(raw)
+        # return act
     return policy
 
 
 def load_env(label, headless=False):
-    dirs = glob.glob(f"../runs/{label}/*")
+    dirs = glob.glob(f"./runs/{label}/*")
     logdir = sorted(dirs)[0]
 
     with open(logdir + "/parameters.pkl", 'rb') as file:
@@ -70,13 +78,12 @@ def load_env(label, headless=False):
 
     Cfg.domain_rand.lag_timesteps = 6
     Cfg.domain_rand.randomize_lag_timesteps = True
-    Cfg.control.control_type = "actuator_net"
+    # Cfg.control.control_type = "actuator_net"
 
     from go1_gym.envs.wrappers.history_wrapper import HistoryWrapper
 
-    env = VelocityTrackingEasyEnv(sim_device='cuda:0', headless=False, cfg=Cfg)
+    env = VelocityTrackingEasyEnv(sim_device='cuda:0', headless=headless, cfg=Cfg)
     env = HistoryWrapper(env)
-
     # load policy
     from ml_logger import logger
     from go1_gym_learn.ppo_cse.actor_critic import ActorCritic
@@ -94,7 +101,7 @@ def play_go1(headless=True):
     import glob
     import os
 
-    label = "gait-conditioned-agility/2025-08-01/train"
+    label = "gait-conditioned-agility/2025-08-20/train"
 
     env, policy = load_env(label, headless=headless)
 
@@ -104,10 +111,10 @@ def play_go1(headless=True):
              "bounding": [0, 0.5, 0],
              "pacing": [0, 0, 0.5]}
 
-    x_vel_cmd, y_vel_cmd, yaw_vel_cmd = 1.5, 0.0, 0.0
+    x_vel_cmd, y_vel_cmd, yaw_vel_cmd = 0.0, 0.0, 0.0
     body_height_cmd = 0.0
     step_frequency_cmd = 3.0
-    gait = torch.tensor(gaits["trotting"])
+    gait = torch.tensor(gaits["bounding"])
     footswing_height_cmd = 0.08
     pitch_cmd = 0.0
     roll_cmd = 0.0
@@ -115,13 +122,12 @@ def play_go1(headless=True):
 
     measured_x_vels = np.zeros(num_eval_steps)
     target_x_vels = np.ones(num_eval_steps) * x_vel_cmd
-    joint_positions = np.zeros((num_eval_steps, 12))
+    joint_positions = np.zeros((num_eval_steps, 16))
 
     obs = env.reset()
 
     for i in tqdm(range(num_eval_steps)):
-        with torch.no_grad():
-            actions = policy(obs)
+        # 先设置命令，然后再执行策略
         env.commands[:, 0] = x_vel_cmd
         env.commands[:, 1] = y_vel_cmd
         env.commands[:, 2] = yaw_vel_cmd
@@ -133,6 +139,29 @@ def play_go1(headless=True):
         env.commands[:, 10] = pitch_cmd
         env.commands[:, 11] = roll_cmd
         env.commands[:, 12] = stance_width_cmd
+        
+        with torch.no_grad():
+            actions = policy(obs)
+        # 调试输出：打印动作值的范围和机器人状态
+        if i == 0:
+            print(f"\n=== First Step Debug Info ===")
+            print(f"Actions shape: {actions.shape}")
+            print(f"Actions device: {actions.device}")
+            print(f"Actions min: {actions.min():.4f}, max: {actions.max():.4f}")
+            print(f"Actions mean: {actions.mean():.4f}, std: {actions.std():.4f}")
+            print(f"First 5 actions: {actions[0, :5]}")
+            print(f"Commands tensor: {env.commands[0]}")
+            print(f"Commands shape: {env.commands.shape}")
+        
+        if i % 50 == 0:
+            print(f"\n=== Step {i} ===")
+            print(f"Position: {env.root_states[0, :3].cpu().numpy()}")
+            print(f"LinVel: {env.base_lin_vel[0].cpu().numpy()}")
+            print(f"Commands: x={env.commands[0, 0]:.2f}, y={env.commands[0, 1]:.2f}, yaw={env.commands[0, 2]:.2f}")
+            print(f"Actions range: [{actions.min():.3f}, {actions.max():.3f}]")
+            print(f"Joint velocities range: [{env.dof_vel[0].min():.3f}, {env.dof_vel[0].max():.3f}]")
+            print(f"Contact forces sum: {env.contact_forces[0].sum():.3f}")
+        actions = torch.clamp(actions, -1.0, 1.0)
         obs, rew, done, info = env.step(actions)
 
         measured_x_vels[i] = env.base_lin_vel[0, 0]
