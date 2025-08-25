@@ -905,57 +905,81 @@ class LeggedRobot(BaseTask):
             self.desired_footswing_height = self.commands[:, 9]
 
     def _compute_torques(self, actions):
-        """ Compute torques from actions.
-            Actions can be interpreted as position or velocity targets given to a PD controller, or directly as scaled torques.
-            [NOTE]: torques must have the same dimension as the number of DOFs, even if some DOFs are not actuated.
-
-        Args:
-            actions (torch.Tensor): Actions
-
-        Returns:
-            [torch.Tensor]: Torques sent to the simulation
+        """Legs: position target (same as before).
+        Wheels: actions ([-1,1]) -> desired angular velocity -> integrate with dt -> position target.
+        Then unified PD / actuator_net torque output.
         """
-        # pd controller
+        device = self.device
+
+        # ---------- indices (lazy init to minimize external edits) ----------
+        if not hasattr(self, "_wheel_idx"):
+            # 按你的 URDF 顺序：FL_foot, FR_foot, RL_foot, RR_foot
+            self._wheel_idx = torch.tensor([3, 7, 11, 15], device=device, dtype=torch.long)
+            self._leg_idx   = torch.tensor([0,1,2, 4,5,6, 8,9,10, 12,13,14], device=device, dtype=torch.long)
+
+        # 轮子方向：可在 cfg.control.wheel_signs 指定，如 [1, 1, 1, 1] 或 [1, -1, 1, -1]；默认全 +1
+        if not hasattr(self, "wheel_signs"):
+            signs = getattr(self.cfg.control, "wheel_signs", [1.0, 1.0, 1.0, 1.0])
+            self.wheel_signs = torch.tensor(signs, device=device, dtype=torch.float).view(1, -1)  # [1,4]
+
+        # 控制周期 dt（动作保持的物理时间）
+        if not hasattr(self, "_dt_action"):
+            self._dt_action = float(self.cfg.sim.dt) * int(self.cfg.control.decimation)
+
+        # 轮速标度（把归一化 [-1,1] 映射到物理角速度上限，单位 rad/s）
+        if not hasattr(self, "wheel_vel_scale"):
+            # 你 cfg 里原有 _.wheel_speed=1 太小，常见可用 6~12；保留现有配置，缺省给 8
+            self.wheel_vel_scale = float(getattr(self.cfg.control, "wheel_speed", 8.0))
+
+        # ---------- 1) legs: 与原版一致的“位置目标” ----------
         actions_scaled = actions * self.cfg.control.action_scale
-        actions_scaled[:, [0, 4, 8, 12]] *= self.cfg.control.hip_scale_reduction  # scale down hip flexion range
-        # ========== 关键修改：轮子特殊处理 ==========
-        wheel_indices = [3, 7, 11, 15]  # FL_foot, FR_foot, RL_foot, RR_foot
-        front_wheel_indices = [3, 7]    # FL_foot, FR_foot
-        rear_wheel_indices = [11, 15]   # RL_foot, RR_foot
-        leg_indices = [0, 1, 2, 4, 5, 6, 8, 9, 10, 12, 13, 14]
+        actions_scaled[:, [0, 4, 8, 12]] *= self.cfg.control.hip_scale_reduction  # 髋关节减幅
 
-        if self.cfg.domain_rand.randomize_lag_timesteps:
+        if getattr(self.cfg.domain_rand, "randomize_lag_timesteps", False):
             self.lag_buffer = self.lag_buffer[1:] + [actions_scaled.clone()]
-            self.joint_pos_target = self.lag_buffer[0] + self.default_dof_pos
+            base_target = self.lag_buffer[0] + self.default_dof_pos
         else:
-            self.joint_pos_target = actions_scaled + self.default_dof_pos
+            base_target = actions_scaled + self.default_dof_pos
 
-        # 前轮：反转方向（减法）
-        self.joint_pos_target[:, front_wheel_indices] = self.dof_pos[:, front_wheel_indices] + actions_scaled[:, front_wheel_indices]
-        
-        # 后轮：正常方向（加法）
-        self.joint_pos_target[:, rear_wheel_indices] = self.dof_pos[:, rear_wheel_indices] - actions_scaled[:, rear_wheel_indices]
-            # 或者方案3：左右轮不同
-        # left_wheel_indices = [3, 11]   # FL_foot, RL_foot
-        # right_wheel_indices = [7, 15]  # FR_foot, RR_foot
-        # self.joint_pos_target[:, left_wheel_indices] = self.dof_pos[:, left_wheel_indices] + actions_scaled[:, left_wheel_indices]
-        # self.joint_pos_target[:, right_wheel_indices] = self.dof_pos[:, right_wheel_indices] - actions_scaled[:, right_wheel_indices]
+        # 先把整向量设为 base（腿直接用它；轮子目标稍后覆盖）
+        self.joint_pos_target = base_target
 
+        # ---------- 2) wheels: 速度指令 -> 积分成位置目标 ----------
+        # 注意：这里用“未缩放的 actions”来表示速度比例（-1..1），不要用 actions_scaled（那是位置增量语义）
+        wheel_a = actions[:, self._wheel_idx]                             # [-1,1]
+        wheel_omega_cmd = self.wheel_signs * (self.wheel_vel_scale * wheel_a)  # [rad/s]
+
+        # 懒初始化轮子的目标角缓存（从默认角度或当前角度开始都行；这里用默认角）
+        if not hasattr(self, "wheel_theta_target") or \
+        self.wheel_theta_target is None or \
+        self.wheel_theta_target.shape[0] != self.num_envs:
+            self.wheel_theta_target = self.default_dof_pos[:, self._wheel_idx].clone()
+
+        # 积分：θ*(t+1) = θ*(t) + ω_cmd * dt
+        self.wheel_theta_target = self.wheel_theta_target + wheel_omega_cmd * self._dt_action
+
+        # 可选：若轮关节限位很窄，可在此 clamp 或做 2π wrap（视 URDF/仿真需求而定）
+        # low  = self.dof_pos_limits[0, self._wheel_idx]
+        # high = self.dof_pos_limits[1, self._wheel_idx]
+        # self.wheel_theta_target = torch.clamp(self.wheel_theta_target, low, high)
+
+        # 用积分后的目标角覆盖轮关节目标
+        self.joint_pos_target[:, self._wheel_idx] = self.wheel_theta_target
+
+        # ---------- 3) 出扭矩（保持原有分支） ----------
         control_type = self.cfg.control.control_type
-
         if control_type == "actuator_net":
             self.joint_pos_err = self.dof_pos - self.joint_pos_target + self.motor_offsets
             self.joint_vel = self.dof_vel
             torques = self.actuator_network(self.joint_pos_err, self.joint_pos_err_last, self.joint_pos_err_last_last,
                                             self.joint_vel, self.joint_vel_last, self.joint_vel_last_last)
             self.joint_pos_err_last_last = torch.clone(self.joint_pos_err_last)
-            self.joint_pos_err_last = torch.clone(self.joint_pos_err)
-            self.joint_vel_last_last = torch.clone(self.joint_vel_last)
-            self.joint_vel_last = torch.clone(self.joint_vel)
+            self.joint_pos_err_last      = torch.clone(self.joint_pos_err)
+            self.joint_vel_last_last     = torch.clone(self.joint_vel_last)
+            self.joint_vel_last          = torch.clone(self.joint_vel)
         elif control_type == "P":
-            torques = self.p_gains * self.Kp_factors * (
-                    self.joint_pos_target - self.dof_pos + self.motor_offsets) - self.d_gains * self.Kd_factors * self.dof_vel
-            
+            torques = self.p_gains * self.Kp_factors * (self.joint_pos_target - self.dof_pos + self.motor_offsets) \
+                    - self.d_gains * self.Kd_factors * self.dof_vel
         else:
             raise NameError(f"Unknown controller type: {control_type}")
 

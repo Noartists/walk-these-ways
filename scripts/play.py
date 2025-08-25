@@ -93,7 +93,7 @@ def load_env(label, headless=False):
     return env, policy
 
 
-def play_go1(headless=True):
+def play_go2w(headless=True):
     from ml_logger import logger
 
     from pathlib import Path
@@ -111,7 +111,7 @@ def play_go1(headless=True):
              "bounding": [0, 0.5, 0],
              "pacing": [0, 0, 0.5]}
 
-    x_vel_cmd, y_vel_cmd, yaw_vel_cmd = 0.0, 0.0, 0.0
+    x_vel_cmd, y_vel_cmd, yaw_vel_cmd = 1.0, 0.0, 0.0
     body_height_cmd = 0.0
     step_frequency_cmd = 3.0
     gait = torch.tensor(gaits["bounding"])
@@ -188,4 +188,4 @@ def play_go1(headless=True):
 
 if __name__ == '__main__':
     # to see the environment rendering, set headless=False
-    play_go1(headless=False)
+    play_go2w(headless=False)
