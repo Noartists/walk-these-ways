@@ -185,26 +185,6 @@ class RecoveryEnv(LeggedRobot):
             for name in list(self.reward_names) + ["lin_vel_raw", "ang_vel_raw", "lin_vel_residual", "ang_vel_residual", "ep_timesteps"]
         }
 
-    def _get_env_origins(self, env_ids, cfg):
-        """重写环境原点设置方法，修复设备不匹配问题"""
-        # 如果有地形配置，使用地形原点
-        if hasattr(cfg.terrain, "terrain_origins") and cfg.terrain.terrain_origins is not None:
-            cfg.terrain.terrain_origins = torch.from_numpy(cfg.terrain.env_origins).to(self.device).to(torch.float)
-            self.env_origins[env_ids] = cfg.terrain.terrain_origins[
-                torch.randint(0, cfg.terrain.terrain_origins.shape[0], (len(env_ids),), device=self.device)]
-        else:
-            # 默认平地网格布局 - 修复设备不匹配问题
-            num_cols = int(np.floor(np.sqrt(len(env_ids))))
-            num_rows = int(np.ceil(len(env_ids) / num_cols))
-            # 确保meshgrid创建的张量在正确的设备上
-            xx, yy = torch.meshgrid(
-                torch.arange(num_rows, device=self.device), 
-                torch.arange(num_cols, device=self.device)
-            )
-            spacing = cfg.env.env_spacing
-            self.env_origins[env_ids, 0] = spacing * xx.flatten()[:len(env_ids)]
-            self.env_origins[env_ids, 1] = spacing * yy.flatten()[:len(env_ids)]
-            self.env_origins[env_ids, 2] = 0.
 
     def _check_recovery_success(self):
         """检查是否成功恢复 - 仅用于记录，不影响终止"""
