@@ -137,8 +137,8 @@ def config_go2w_recovery(Cnfg: Union[Cfg, Meta]):
     _.priv_observe_desired_contact_states = False
     _.priv_observe_dummy_variable = False
     
-    # 临时修改：先用实际维度6让程序跑起来，再调试
-    _.num_privileged_obs = 6
+    # 只使用2个特权信息（和原工程一致）
+    _.num_privileged_obs = 2
 
     _ = Cnfg.commands
     _.heading_command = False

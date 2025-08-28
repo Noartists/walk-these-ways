@@ -49,12 +49,16 @@ def train_go2w_recovery(headless=True):
     Cfg.env.observe_command = False  # 不需要命令观测
     Cfg.commands.num_commands = 0  # 无外部命令
 
-    # Paper-style reward weights design - independent reward components
-    # Core rewards
-    Cfg.reward_scales.orientation_error = 20.0  # Orientation error (positive reward)
-    Cfg.reward_scales.height_target = 5.0       # Height target (positive reward) 
-    Cfg.reward_scales.upright_bonus = 10.0      # Upright bonus (positive reward)
-    Cfg.reward_scales.stability_bonus = 15.0    # Stability bonus (positive reward)
+    # Paper-style reward weights design - 重新平衡奖励权重
+    # Core rewards - 适度降低防止压制约束
+    Cfg.reward_scales.orientation_error = 8.0   # Orientation error (降低)
+    Cfg.reward_scales.height_target = 3.0       # Height target (降低)
+    Cfg.reward_scales.upright_bonus = 4.0       # Upright bonus (降低)
+    Cfg.reward_scales.stability_bonus = 6.0     # Stability bonus (降低)
+    
+    # 新增Roll/Pitch专门控制
+    Cfg.reward_scales.roll_control = 5.0        # Roll角控制 (防侧翻)
+    Cfg.reward_scales.pitch_control = 5.0       # Pitch角控制 (防前后翻)
     
     # Penalties - use curriculum learning
     Cfg.reward_scales.contact_impact = -0.1         # Contact impact penalty (reduced from -1.0)

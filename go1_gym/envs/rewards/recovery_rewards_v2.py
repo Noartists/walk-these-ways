@@ -121,6 +121,22 @@ class RecoveryRewardsV2:
         angular_momentum = torch.sum(self.env.base_ang_vel ** 2, dim=1)
         return angular_momentum * self.curriculum_factor
 
+    def _reward_roll_control(self):
+        """Roll角控制奖励 - 防止侧翻"""
+        # projected_gravity[0] 对应roll，正常站立时应该接近0
+        roll_error = torch.abs(self.env.projected_gravity[:, 0])
+        # 使用指数奖励，roll越小奖励越高
+        reward = torch.exp(-5.0 * roll_error)
+        return reward
+    
+    def _reward_pitch_control(self):
+        """Pitch角控制奖励 - 防止前后翻倒"""
+        # projected_gravity[1] 对应pitch，正常站立时应该接近0
+        pitch_error = torch.abs(self.env.projected_gravity[:, 1])
+        # 使用指数奖励，pitch越小奖励越高
+        reward = torch.exp(-5.0 * pitch_error)
+        return reward
+
     # ============ 成功检测 ============
     
     def _reward_upright_bonus(self):
