@@ -309,6 +309,9 @@ class RecoveryEnv(LeggedRobot):
         elif self.cfg.rewards.only_positive_rewards_ji22_style:
             self.rew_buf[:] = self.rew_buf[:] - self.cfg.rewards.sigma_rew_neg * torch.sum(torch.square(self.last_actions), dim=1)
 
+        # 关键：更新总奖励统计 - 之前缺少了这一行！
+        self.episode_sums["total"] += self.rew_buf
+
         # Clip reward if necessary
         if self.cfg.rewards.max_reward is not None:
             self.rew_buf = torch.clamp(self.rew_buf, max=self.cfg.rewards.max_reward)

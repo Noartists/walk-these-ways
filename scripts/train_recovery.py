@@ -85,9 +85,9 @@ def train_go2w_recovery(headless=True):
     # Training parameter adjustment
     Cfg.env.episode_length_s = 15  # Each episode 15 seconds
     
-    # Disable video recording to avoid headless rendering errors
-    Cfg.env.record_video = False
-    Cfg.env.num_recording_envs = 0
+    # Enable video recording like original project
+    Cfg.env.record_video = True
+    Cfg.env.num_recording_envs = 1
     
     # Terrain settings (flat ground)
     Cfg.terrain.mesh_type = "plane"
@@ -154,4 +154,4 @@ if __name__ == '__main__':
                 """, filename=".charts.yml", dedent=True)
 
     # Start training
-    train_go2w_recovery(headless=True)  # 设置为 headless 模式，不显示可视化界面
+    train_go2w_recovery(headless=False)  # 与原工程保持一致，启用可视化界面以支持视频录制
