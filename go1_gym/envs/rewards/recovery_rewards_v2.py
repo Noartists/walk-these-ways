@@ -137,6 +137,33 @@ class RecoveryRewardsV2:
         reward = torch.exp(-5.0 * pitch_error)
         return reward
 
+    def _reward_default_position_recovery(self):
+        """默认位置恢复奖励 - 鼓励恢复到标准站立姿态"""
+        # 检查关节位置是否接近默认位置
+        joint_pos_error = torch.sum((self.env.dof_pos - self.env.default_dof_pos) ** 2, dim=1)
+        
+        # 检查机体高度是否合适
+        target_height = self.env.cfg.rewards.base_height_target
+        height_error = torch.abs(self.env.base_pos[:, 2] - target_height)
+        
+        # 检查姿态是否正确 (z轴向上)
+        z_component = -self.env.projected_gravity[:, 2]  # 竖直时约为1
+        
+        # 检查速度是否稳定
+        vel_magnitude = torch.sqrt(torch.sum(self.env.base_lin_vel ** 2, dim=1))
+        ang_vel_magnitude = torch.sqrt(torch.sum(self.env.base_ang_vel ** 2, dim=1))
+        
+        # 综合评估：关节位置 + 高度 + 姿态 + 速度稳定性
+        joint_reward = torch.exp(-2.0 * joint_pos_error)
+        height_reward = torch.exp(-5.0 * height_error) 
+        orientation_reward = torch.exp(-3.0 * (1.0 - z_component))
+        velocity_reward = torch.exp(-1.0 * vel_magnitude) * torch.exp(-2.0 * ang_vel_magnitude)
+        
+        # 组合奖励：所有条件都满足时奖励最高
+        combined_reward = joint_reward * height_reward * orientation_reward * velocity_reward
+        
+        return combined_reward
+
     # ============ 成功检测 ============
     
     def _reward_upright_bonus(self):
