@@ -57,7 +57,7 @@ def train_go2w_recovery(headless=True):
     Cfg.reward_scales.stability_bonus = 15.0    # Stability bonus (positive reward)
     
     # Penalties - use curriculum learning
-    Cfg.reward_scales.contact_impact = -1.0         # Contact impact penalty
+    Cfg.reward_scales.contact_impact = -0.1         # Contact impact penalty (reduced from -1.0)
     Cfg.reward_scales.joint_acceleration = -0.5     # Joint acceleration penalty (curriculum learning)
     Cfg.reward_scales.torque_penalty = -0.01        # Torque penalty (curriculum learning)
     Cfg.reward_scales.action_smoothness = -0.1      # Action smoothness (curriculum learning)
@@ -84,6 +84,10 @@ def train_go2w_recovery(headless=True):
     
     # Training parameter adjustment
     Cfg.env.episode_length_s = 15  # Each episode 15 seconds
+    
+    # Disable video recording to avoid headless rendering errors
+    Cfg.env.record_video = False
+    Cfg.env.num_recording_envs = 0
     
     # Terrain settings (flat ground)
     Cfg.terrain.mesh_type = "plane"
