@@ -71,7 +71,7 @@ def train_go2w_recovery(headless=True):
 
     # Set reward function container  
     Cfg.rewards.reward_container_name = "RecoveryRewardsV2"
-    Cfg.rewards.only_positive_rewards = False
+    Cfg.rewards.only_positive_rewards = True  # 使用原工程方式确保奖励不为负
     Cfg.rewards.only_positive_rewards_ji22_style = False
 
     # Domain randomization settings (suitable for recovery task)
@@ -89,8 +89,8 @@ def train_go2w_recovery(headless=True):
     Cfg.env.record_video = True
     Cfg.env.num_recording_envs = 1
     
-    # Terrain settings (flat ground)
-    Cfg.terrain.mesh_type = "plane"
+    # Terrain settings (与原工程保持一致)
+    Cfg.terrain.mesh_type = "trimesh"  # 改为和原工程一样的trimesh
     Cfg.terrain.measure_heights = False
     
     # Create environment

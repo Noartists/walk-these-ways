@@ -315,3 +315,4 @@ class RecoveryEnv(LeggedRobot):
         # Clip reward if necessary
         if self.cfg.rewards.max_reward is not None:
             self.rew_buf = torch.clamp(self.rew_buf, max=self.cfg.rewards.max_reward)
+        

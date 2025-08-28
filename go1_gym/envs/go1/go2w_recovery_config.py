@@ -156,7 +156,7 @@ def config_go2w_recovery(Cnfg: Union[Cfg, Meta]):
     _.friction_range = [0.3, 1.5]  # 适中的摩擦力范围
     _.randomize_restitution = False
     _.restitution_range = [0.0, 0.1]
-    _.restitution = 0.0  # 默认地面反弹系数
+    _.restitution = 0.5  # 与原工程保持一致的地面反弹系数
     _.randomize_com_displacement = True
     _.com_displacement_range = [-0.05, 0.05]  # 较小的重心偏移
     _.randomize_motor_strength = True
