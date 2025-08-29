@@ -37,16 +37,10 @@ def train_go2w_recovery(headless=True):
     Cfg.env.num_observation_history = 30
     Cfg.env.num_privileged_obs = 2
     
-    # Recovery-specific observation design (86 dimensions total):
+    # Recovery观测空间：86维，完全自定义
     # projected_gravity(3) + base_ang_vel(3) + dof_pos(16) + dof_vel(16) + actions(16) + last_actions(16) + last_last_actions(16) = 86
-    # 注意：Recovery环境重写了_compute_observations方法，这些配置主要用于确保不干扰自定义观测
-    Cfg.env.observe_vel = False  # 不使用基类的速度观测，我们自己处理角速度
-    Cfg.env.observe_two_prev_actions = False  # 不使用基类的last_actions，我们自己处理
-    Cfg.env.observe_yaw = False  # 不需要yaw
-    Cfg.env.observe_gait_commands = False  # 不需要步态命令
-    Cfg.env.observe_timing_parameter = False  # 不需要时间参数
-    Cfg.env.observe_clock_inputs = False  # 不需要时钟输入
-    Cfg.env.observe_command = False  # 不需要命令观测
+    Cfg.env.num_observations = 86  # 明确设置86维观测
+    Cfg.env.num_scalar_observations = 86
     Cfg.commands.num_commands = 0  # 无外部命令
 
     # 论文版奖励权重设计 - 所有权重在此统一设置

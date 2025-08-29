@@ -77,6 +77,8 @@ def config_go2w_recovery(Cnfg: Union[Cfg, Meta]):
     _.num_actions = 16
     _.episode_length_s = 15  # 与训练脚本保持一致
     _.num_privileged_obs = 2  # 简化的特权观测
+    _.num_observations = 86  # Recovery专用观测维度
+    _.num_scalar_observations = 86
 
     _ = Cnfg.commands
     _.num_commands = 0  # Recovery任务不需要外部命令
