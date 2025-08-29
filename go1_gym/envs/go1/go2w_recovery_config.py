@@ -94,6 +94,10 @@ def config_go2w_recovery(Cnfg: Union[Cfg, Meta]):
     _.randomize_rigids_after_start = False
     _.randomize_gravity = False
     
+    # Recovery特有的随机化开关
+    _.randomize_initial_pose = True
+    _.randomize_initial_joint_positions = True
+    
     # 随机化范围（即使不启用也要定义）
     _.added_mass_range = [-1, 3]
     _.com_displacement_range = [-0.05, 0.05]

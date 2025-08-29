@@ -46,12 +46,12 @@ class RecoveryEnv(LeggedRobot):
         # 先调用父类的reset
         super().reset_idx(env_ids)
 
-        # Recovery特有的随机初始化
+        # Recovery特有的随机初始化  
         if self.cfg.domain_rand.randomize_initial_pose:
-            self._randomize_initial_pose(env_ids)
+            self._randomize_initial_pose(env_ids)  # 设置基本坐姿
         
         if self.cfg.domain_rand.randomize_initial_joint_positions:
-            self._randomize_initial_joint_positions(env_ids)
+            self._randomize_initial_joint_positions(env_ids)  # 关节噪声产生多样性
 
         # 重新设置机器狗状态
         self._set_randomized_states(env_ids)
@@ -59,43 +59,24 @@ class RecoveryEnv(LeggedRobot):
         # 环境初始化课程学习由训练脚本统一管理
 
     def _randomize_initial_pose(self, env_ids):
-        """随机化初始姿态 - 从坐姿开始，根据课程学习调整噪声"""
+        """设置基本坐姿 - 姿态变化由关节噪声自然产生"""
         num_resets = len(env_ids)
         
-        # 坐姿高度（比站立低一些）
-        sitting_height = 0.2  # 坐姿大约20cm高
+        # 坐姿高度（基本坐姿）
+        sitting_height = 0.07  # 坐姿大约7cm高
         self.root_states[env_ids, 2] = sitting_height
         
-        # 使用环境课程学习进度调整姿态噪声
-        progress = getattr(self, 'env_curriculum_factor', 0.0)
-        
-        if progress < 0.3:
-            # 保守噪声：小幅噪声，确保都是合理的坐姿变体
-            roll_noise = 0.1   # ±6°
-            pitch_noise = 0.2  # ±11° 
-            yaw_noise = 0.3    # ±17°
-        elif progress < 0.7:
-            # 适中噪声：中等噪声，包含一些"不太标准"的坐姿
-            roll_noise = 0.2   # ±11°
-            pitch_noise = 0.3  # ±17°
-            yaw_noise = 0.5    # ±29°
-        else:
-            # 大幅噪声：较大噪声，包含各种"勉强算坐姿"的状态
-            roll_noise = 0.3   # ±17°
-            pitch_noise = 0.4  # ±23°
-            yaw_noise = 0.6    # ±34°
-        
-        # 轻微的姿态变化（主要是pitch，让坐姿稍微后倾）
-        roll = (torch.rand(num_resets, device=self.device) - 0.5) * 2 * roll_noise
-        pitch = 0.2 + (torch.rand(num_resets, device=self.device) - 0.5) * 2 * pitch_noise  # 基础后倾+噪声
-        yaw = (torch.rand(num_resets, device=self.device) - 0.5) * 2 * yaw_noise
+        # 基本坐姿：水平，无roll/pitch/yaw
+        roll = torch.zeros(num_resets, device=self.device)
+        pitch = torch.zeros(num_resets, device=self.device)  # 水平坐姿
+        yaw = torch.zeros(num_resets, device=self.device)
         
         quat = quat_from_euler_xyz(roll, pitch, yaw)
         self.root_states[env_ids, 3:7] = quat
         
-        # 初始速度很小（静止坐姿）
+        # 初始速度清零（静止坐姿）
         self.root_states[env_ids, 7:10] = 0  # 线速度清零
-        self.root_states[env_ids, 10:13] = (torch.rand(num_resets, 3, device=self.device) - 0.5) * 0.1  # 很小的角速度
+        self.root_states[env_ids, 10:13] = 0  # 角速度清零
 
     def _randomize_initial_joint_positions(self, env_ids):
         """随机化初始关节位置 - 基于坐姿+课程学习噪声"""
@@ -200,6 +181,8 @@ class RecoveryEnv(LeggedRobot):
         # 动作处理：actions为16个关节的目标角度
         # 将动作解释为关节目标位置
         self.current_joint_targets = actions.clone()
+        if hasattr(self, "last_actions"):
+            self.last_last_actions = self.last_actions.clone()
         
         # 调用父类的step函数
         self.obs_buf, self.privileged_obs_buf, self.rew_buf, self.reset_buf, self.extras = super().step(actions)
@@ -231,15 +214,9 @@ class RecoveryEnv(LeggedRobot):
         return self.obs_buf, self.rew_buf, self.reset_buf, self.extras
 
     def _prepare_reward_function(self):
-        """重写奖励函数准备，只支持RecoveryRewardsV2"""
-        # Import our custom recovery rewards only
+        """简化奖励函数准备"""
         from go1_gym.envs.rewards.recovery_rewards_v2 import RecoveryRewardsV2
-        
-        # Only use recovery reward container
-        reward_containers = {
-            "RecoveryRewardsV2": RecoveryRewardsV2
-        }
-        self.reward_container = reward_containers[self.cfg.rewards.reward_container_name](self)
+        self.reward_container = RecoveryRewardsV2(self)
 
         # Remove zero scales + multiply non-zero ones by dt  
         for key in list(self.reward_scales.keys()):
