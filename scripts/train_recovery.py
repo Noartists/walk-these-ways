@@ -62,8 +62,8 @@ def train_go2w_recovery(headless=True):
 
     # Set reward function container  
     Cfg.rewards.reward_container_name = "RecoveryRewardsV2"
-    Cfg.rewards.only_positive_rewards = False  # 使用原工程方式确保奖励不为负
-    Cfg.rewards.only_positive_rewards_ji22_style = True
+    Cfg.rewards.only_positive_rewards = False  # Recovery任务允许负奖励
+    Cfg.rewards.only_positive_rewards_ji22_style = False  # 关闭错误的实现
 
     # Domain randomization settings (suitable for recovery task)
     Cfg.domain_rand.randomize_friction = True
