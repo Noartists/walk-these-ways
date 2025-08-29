@@ -81,6 +81,31 @@ def config_go2w_recovery(Cnfg: Union[Cfg, Meta]):
     _ = Cnfg.commands
     _.num_commands = 0  # Recovery任务不需要外部命令
 
-    # 域随机化由训练脚本统一管理，避免重复配置
+    _ = Cnfg.domain_rand
+    # 基本随机化开关（必须定义，否则基类会报错）
+    _.randomize_base_mass = False
+    _.randomize_com_displacement = False  
+    _.randomize_friction = False
+    _.randomize_restitution = False
+    _.randomize_motor_strength = False
+    _.randomize_motor_offset = False
+    _.randomize_Kp_factor = False
+    _.randomize_Kd_factor = False
+    _.randomize_rigids_after_start = False
+    _.randomize_gravity = False
+    
+    # 随机化范围（即使不启用也要定义）
+    _.added_mass_range = [-1, 3]
+    _.com_displacement_range = [-0.05, 0.05]
+    _.friction_range = [0.3, 1.5]
+    _.restitution_range = [0.0, 0.1]
+    _.motor_strength_range = [0.9, 1.1]
+    _.motor_offset_range = [0.0, 0.0]
+    _.Kp_factor_range = [0.8, 1.3]
+    _.Kd_factor_range = [0.5, 1.5]
+    _.gravity_range = [0.0, 0.0]
+    _.rand_interval = 10
+    
+    # 实际的随机化由训练脚本的课程学习控制
 
 print(">>> DEFINED config_go2w_recovery")
