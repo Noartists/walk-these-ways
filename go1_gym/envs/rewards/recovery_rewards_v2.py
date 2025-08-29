@@ -16,188 +16,148 @@ class RecoveryRewardsV2:
         """更新课程学习进度 progress: 0.0 -> 1.0"""
         self.curriculum_factor = min(1.0, progress)
 
-    # ============ 论文式独立奖励函数 ============
+    def _dot_thr(self):
+        # 0.82 → 0.95
+        f = self.curriculum_factor
+        return 0.82 + (0.95 - 0.82) * f
+
+    def _beta_h(self):
+        # 0.80 → 1.00 （乘以 h_thr 使用）
+        f = self.curriculum_factor
+        return 0.80 + (1.00 - 0.80) * f
+
+    def _posture_thr(self):
+        # 0.60 → 0.30 （L2 距离阈值）
+        f = self.curriculum_factor
+        return 0.60 + (0.30 - 0.60) * f
+    # ============ 论文版奖励函数 ============
     
-    def _reward_orientation_error(self):
-        """姿态误差奖励 - 核心奖励"""
-        # 计算机体相对于竖直方向的误差
-        # projected_gravity应该是[0, 0, -1]当机体完全竖直时
-        target_up = torch.tensor([0., 0., -1.], device=self.env.device).repeat(self.env.num_envs, 1)
-        orientation_error = torch.sum((self.env.projected_gravity - target_up) ** 2, dim=1)
-        
-        # 使用指数奖励，越接近竖直奖励越高
-        reward = torch.exp(-2.0 * orientation_error)
+    def _reward_orientation(self):
+        """姿态奖励 - 鼓励竖直方向"""
+        # projected_gravity[:, 2] 越接近-1越好（正常站立）
+        reward = -self.env.projected_gravity[:, 2]  # 转换为正奖励
         return reward
 
-    def _reward_contact_impact(self):
-        """接触冲击惩罚"""
-        # 计算接触力的变化率（冲击）
-        if hasattr(self.env, 'last_contact_forces'):
-            contact_force_change = torch.norm(
-                self.env.contact_forces[:, self.env.feet_indices, :] - 
-                self.env.last_contact_forces[:, self.env.feet_indices, :], 
-                dim=-1
-            )
-            # 对过大的冲击力进行惩罚
-            impact_penalty = torch.sum(torch.clamp(contact_force_change - 50.0, min=0.0), dim=1)
-            self.env.last_contact_forces = self.env.contact_forces.clone()
-        else:
-            impact_penalty = torch.zeros(self.env.num_envs, device=self.env.device)
-            self.env.last_contact_forces = self.env.contact_forces.clone()
-        
-        return impact_penalty
+    def _reward_height(self):
+        """高度奖励 - 鼓励达到目标高度"""
+        h_thr = self.env.cfg.rewards.base_height_target
+        base_height = self.env.base_pos[:, 2]
+        # 返回高度差作为原始度量
+        return base_height - h_thr
 
-    def _reward_joint_acceleration(self):
-        """关节加速度惩罚"""
+    def _reward_posture(self):
+        """姿态奖励 - 鼓励接近目标关节角度（站立姿态）"""
+        # 使用站立姿态作为目标，不是默认坐姿
+        if hasattr(self.env, 'standing_dof_pos'):
+            target_pos = self.env.standing_dof_pos
+        else:
+            target_pos = self.env.default_dof_pos  # fallback
+        diff = self.env.dof_pos[:, :self.env.num_actuated_dof] - target_pos[:, :self.env.num_actuated_dof]
+        d = torch.norm(diff, dim=-1)
+        # 返回exp(-d)作为原始度量，权重在训练中设置
+        return torch.exp(-d)
+
+    def _reward_time_penalty(self):
+        """时间惩罚 - 鼓励快速完成任务"""
+        return torch.ones(self.env.num_envs, device=self.env.device) * (-1.0)
+
+    def _reward_nonfoot_impact(self):
+        """非足部碰撞惩罚"""
+        # 计算非足部的接触力
+        non_feet_contact_forces = torch.zeros(self.env.num_envs, device=self.env.device)
+        
+        # 遍历所有接触点，排除足部
+        if hasattr(self.env, 'body_names'):
+            for i, body_name in enumerate(self.env.body_names):
+                name = body_name.lower()
+                if ('foot' not in name) and ('toe' not in name) and ('wheel' not in name) and ('hub' not in name):
+                    if i < self.env.contact_forces.shape[1]:
+                        body_force = torch.norm(self.env.contact_forces[:, i, :], dim=-1)
+                        non_feet_contact_forces += body_force
+        
+        return -non_feet_contact_forces
+
+    def _reward_smoothness(self):
+        """动作平滑度奖励 - 只在接近成功时优化"""
+        if hasattr(self.env, 'last_actions'):
+            diff = torch.norm(self.env.actions - self.env.last_actions, dim=-1)
+            return -diff * self.get_near_success()
+        else:
+            return torch.zeros(self.env.num_envs, device=self.env.device)
+
+    def _reward_joint_acc(self):
+        """关节加速度惩罚 - 只在接近成功时优化"""
         if hasattr(self.env, 'last_dof_vel'):
             joint_acc = (self.env.dof_vel - self.env.last_dof_vel) / self.env.dt
-            acc_penalty = torch.sum(joint_acc ** 2, dim=1)
+            acc_penalty = torch.sum(joint_acc ** 2, dim=-1)
+            return -acc_penalty * self.get_near_success()
         else:
-            acc_penalty = torch.zeros(self.env.num_envs, device=self.env.device)
-        
-        # 应用课程学习：初期惩罚很轻，后期逐步加重
-        return acc_penalty * self.curriculum_factor
+            return torch.zeros(self.env.num_envs, device=self.env.device)
 
-    def _reward_torque_penalty(self):
-        """力矩惩罚 - 应用课程学习"""
-        torque_penalty = torch.sum(self.env.torques ** 2, dim=1)
-        # 课程学习：初期很轻的力矩惩罚，避免"躺平"
-        return torque_penalty * (0.1 + 0.9 * self.curriculum_factor)
+    def _reward_power(self):
+        """功率惩罚 - 只在接近成功时优化"""
+        power = torch.sum(torch.clamp(self.env.torques * self.env.dof_vel, min=0.), dim=-1)
+        return -power * self.get_near_success()
 
-    def _reward_action_smoothness(self):
-        """动作平滑度 - 应用课程学习"""
-        if hasattr(self.env, 'last_actions'):
-            action_diff = torch.sum((self.env.actions - self.env.last_actions) ** 2, dim=1)
-        else:
-            action_diff = torch.zeros(self.env.num_envs, device=self.env.device)
-        
-        return action_diff * self.curriculum_factor
+    def _reward_angvel(self):
+        """角速度惩罚 - 只在接近成功时优化"""
+        ang_vel_penalty = torch.norm(self.env.base_ang_vel, dim=-1)
+        return -ang_vel_penalty * self.get_near_success()
 
-    def _reward_velocity_penalty(self):
-        """速度惩罚 - 应用课程学习"""
-        # 惩罚过大的基座速度
-        lin_vel_penalty = torch.sum(self.env.base_lin_vel ** 2, dim=1)
-        ang_vel_penalty = torch.sum(self.env.base_ang_vel ** 2, dim=1)
-        
-        total_vel_penalty = lin_vel_penalty + ang_vel_penalty
-        return total_vel_penalty * (0.05 + 0.95 * self.curriculum_factor)
-
-    def _reward_height_target(self):
-        """高度目标奖励"""
-        target_height = self.env.cfg.rewards.base_height_target
-        height_error = torch.abs(self.env.base_pos[:, 2] - target_height)
-        
-        # 当机器狗接近目标高度时给予奖励
-        height_reward = torch.exp(-3.0 * height_error)
-        return height_reward
-
-    def _reward_foot_contact_consistency(self):
-        """脚部接触一致性奖励"""
-        # 鼓励至少有一定数量的脚接触地面
-        contact_forces = self.env.contact_forces[:, self.env.feet_indices, 2]
-        num_contacts = torch.sum((contact_forces > 5.0).float(), dim=1)  # 接触力>5N才算接触
-        
-        # 至少要有2只脚接触地面比较好
-        contact_bonus = torch.clamp(num_contacts - 1.0, min=0.0, max=3.0) / 3.0
-        return contact_bonus
-
-    def _reward_energy_efficiency(self):
-        """能量效率奖励 - 应用课程学习"""
-        # 计算功率 = 力矩 × 关节速度
-        power = torch.abs(self.env.torques * self.env.dof_vel)
-        energy_penalty = torch.sum(power, dim=1)
-        
-        return energy_penalty * (0.1 + 0.9 * self.curriculum_factor)
-
-    def _reward_joint_position_regularization(self):
-        """关节位置正则化"""
-        # 轻微惩罚偏离默认关节位置太远
-        joint_pos_error = torch.sum((self.env.dof_pos - self.env.default_dof_pos) ** 2, dim=1)
-        return joint_pos_error * 0.1  # 很轻的权重
-
-    def _reward_angular_momentum(self):
-        """角动量惩罚 - 避免无用的旋转"""
-        # 惩罚过大的角动量
-        angular_momentum = torch.sum(self.env.base_ang_vel ** 2, dim=1)
-        return angular_momentum * self.curriculum_factor
-
-    def _reward_roll_control(self):
-        """Roll角控制奖励 - 防止侧翻"""
-        # projected_gravity[0] 对应roll，正常站立时应该接近0
-        roll_error = torch.abs(self.env.projected_gravity[:, 0])
-        # 使用指数奖励，roll越小奖励越高
-        reward = torch.exp(-5.0 * roll_error)
-        return reward
-    
-    def _reward_pitch_control(self):
-        """Pitch角控制奖励 - 防止前后翻倒"""
-        # projected_gravity[1] 对应pitch，正常站立时应该接近0
-        pitch_error = torch.abs(self.env.projected_gravity[:, 1])
-        # 使用指数奖励，pitch越小奖励越高
-        reward = torch.exp(-5.0 * pitch_error)
-        return reward
-
-    def _reward_default_position_recovery(self):
-        """默认位置恢复奖励 - 鼓励恢复到标准站立姿态"""
-        # 检查关节位置是否接近默认位置
-        joint_pos_error = torch.sum((self.env.dof_pos - self.env.default_dof_pos) ** 2, dim=1)
-        
-        # 检查机体高度是否合适
-        target_height = self.env.cfg.rewards.base_height_target
-        height_error = torch.abs(self.env.base_pos[:, 2] - target_height)
-        
-        # 检查姿态是否正确 (z轴向上)
-        z_component = -self.env.projected_gravity[:, 2]  # 竖直时约为1
-        
-        # 检查速度是否稳定
-        vel_magnitude = torch.sqrt(torch.sum(self.env.base_lin_vel ** 2, dim=1))
-        ang_vel_magnitude = torch.sqrt(torch.sum(self.env.base_ang_vel ** 2, dim=1))
-        
-        # 综合评估：关节位置 + 高度 + 姿态 + 速度稳定性
-        joint_reward = torch.exp(-2.0 * joint_pos_error)
-        height_reward = torch.exp(-5.0 * height_error) 
-        orientation_reward = torch.exp(-3.0 * (1.0 - z_component))
-        velocity_reward = torch.exp(-1.0 * vel_magnitude) * torch.exp(-2.0 * ang_vel_magnitude)
-        
-        # 组合奖励：所有条件都满足时奖励最高
-        combined_reward = joint_reward * height_reward * orientation_reward * velocity_reward
-        
-        return combined_reward
-
-    # ============ 成功检测 ============
-    
-    def _reward_upright_bonus(self):
-        """竖直奖励 - 当机器狗基本竖直时"""
-        # 检查z轴是否基本向上
-        z_component = -self.env.projected_gravity[:, 2]  # 重力z分量，竖直时约为1
-        upright_threshold = 0.8  # cos(36°) ≈ 0.8
-        
-        upright_bonus = torch.where(z_component > upright_threshold, 
-                                   z_component - upright_threshold, 
-                                   torch.zeros_like(z_component))
-        return upright_bonus * 2.0
-
-    def _reward_stability_bonus(self):
-        """稳定性奖励 - 当机器狗稳定时"""
-        # 同时满足：高度合适、姿态正确、速度不大
-        target_height = self.env.cfg.rewards.base_height_target
-        height_ok = torch.abs(self.env.base_pos[:, 2] - target_height) < 0.1
-        orientation_ok = -self.env.projected_gravity[:, 2] > 0.8  # 基本竖直
-        velocity_ok = torch.sum(self.env.base_lin_vel ** 2, dim=1) < 0.5
-        angular_vel_ok = torch.sum(self.env.base_ang_vel ** 2, dim=1) < 1.0
-        
-        all_stable = height_ok & orientation_ok & velocity_ok & angular_vel_ok
-        return all_stable.float() * 5.0  # 大奖励
+    def _reward_success_bonus(self):
+        """成功奖励"""
+        success_mask = self.get_success_mask()
+        return success_mask.float()
 
     # ============ 辅助函数 ============
     
+    def get_near_success(self):
+        """计算near_success条件 - 论文的核心创新"""
+        dot = -self.env.projected_gravity[:, 2]  # 转换为正值，竖直时约为1
+        base_height = self.env.base_pos[:, 2]
+        h_thr = self.env.cfg.rewards.base_height_target
+        
+        # 计算关节姿态距离
+        if hasattr(self.env, 'standing_dof_pos'):
+            target_pos = self.env.standing_dof_pos
+        else:
+            target_pos = self.env.default_dof_pos  # fallback
+        posture_diff = torch.norm(self.env.dof_pos[:, :self.env.num_actuated_dof] - 
+                                target_pos[:, :self.env.num_actuated_dof], dim=-1)
+        
+        # 近似成功的条件
+        near_success = ((dot > self._dot_thr()) &
+                        (base_height > self._beta_h() * h_thr) &
+                        (posture_diff < self._posture_thr())).float()
+        
+        return near_success
+        
+    def get_success_mask(self):
+        """计算成功条件"""
+        # 更严格的成功条件
+        dot = -self.env.projected_gravity[:, 2]
+        base_height = self.env.base_pos[:, 2]
+        h_thr = self.env.cfg.rewards.base_height_target
+        
+        if hasattr(self.env, 'standing_dof_pos'):
+            target_pos = self.env.standing_dof_pos
+        else:
+            target_pos = self.env.default_dof_pos
+        posture_diff = torch.norm(self.env.dof_pos[:, :self.env.num_actuated_dof] - 
+                                target_pos[:, :self.env.num_actuated_dof], dim=-1)
+        
+        # 成功条件
+        dot_thr_succ      = min(0.99, self._dot_thr() + 0.04)     # 例如: 0.86→0.99
+        posture_thr_succ  = max(0.20, self._posture_thr() - 0.10) # 例如: 0.50→0.20
+        beta_h_succ       = max(1.00, self._beta_h())             # 高度至少到目标
+        success = ((dot > dot_thr_succ) &
+                   (base_height > beta_h_succ * h_thr) &
+                   (posture_diff < posture_thr_succ))
+        return success
+
+        
     def get_curriculum_weights(self):
         """获取当前课程学习的权重"""
         return {
             'base_curriculum': self.curriculum_factor,
-            'torque_weight': 0.1 + 0.9 * self.curriculum_factor,
-            'velocity_weight': 0.05 + 0.95 * self.curriculum_factor,
-            'smoothness_weight': self.curriculum_factor,
-            'acceleration_weight': self.curriculum_factor,
-            'energy_weight': 0.1 + 0.9 * self.curriculum_factor
         }

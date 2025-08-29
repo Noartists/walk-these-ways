@@ -49,37 +49,27 @@ def train_go2w_recovery(headless=True):
     Cfg.env.observe_command = False  # 不需要命令观测
     Cfg.commands.num_commands = 0  # 无外部命令
 
-    # Paper-style reward weights design - 降低所有奖励权重，重点降低orientation_error
-    # Core rewards - 整体降低奖励，以恢复到默认位置为主要目标
-    Cfg.reward_scales.orientation_error = 1.0   # Orientation error (大幅降低)
-    Cfg.reward_scales.height_target = 2.0       # Height target (降低)
-    Cfg.reward_scales.upright_bonus = 3.0       # Upright bonus (降低)
-    Cfg.reward_scales.stability_bonus = 4.0     # Stability bonus (降低)
+    # 论文版奖励权重设计 - 所有权重在此统一设置
+    # 基础奖励（总是计算）
+    Cfg.reward_scales.orientation = 2.0         # k_orient = 2.0 (论文值)
+    Cfg.reward_scales.height = 0.5              # k_h_shp = 0.5 (论文值)
+    Cfg.reward_scales.posture = 7.5             # k_posture = 1.5 * exp(-5.0) scaling
+    Cfg.reward_scales.time_penalty = 0.02       # k_time = 0.02 (取绝对值)
+    Cfg.reward_scales.nonfoot_impact = 0.5      # k_impact = 0.5 (论文值)
     
-    # 新增Roll/Pitch专门控制
-    Cfg.reward_scales.roll_control = 3.0        # Roll角控制 (防侧翻)
-    Cfg.reward_scales.pitch_control = 3.0       # Pitch角控制 (防前后翻)
+    # 精细化奖励（只在near_success时计算）
+    Cfg.reward_scales.smoothness = 0.1          # k_smooth = 0.1 (论文值)
+    Cfg.reward_scales.joint_acc = 1e-3          # k_jacc = 1e-3 (论文值) 
+    Cfg.reward_scales.power = 1e-4              # k_power = 1e-4 (论文值)
+    Cfg.reward_scales.angvel = 0.01             # k_angvel = 0.01 (论文值)
     
-    # 主要奖励：恢复到默认位置
-    Cfg.reward_scales.default_position_recovery = 5.0  # 默认位置恢复奖励 (主要奖励)
-    
-    # Penalties - use curriculum learning
-    Cfg.reward_scales.contact_impact = -0.1         # Contact impact penalty (reduced from -1.0)
-    Cfg.reward_scales.joint_acceleration = -0.5     # Joint acceleration penalty (curriculum learning)
-    Cfg.reward_scales.torque_penalty = -0.01        # Torque penalty (curriculum learning)
-    Cfg.reward_scales.action_smoothness = -0.1      # Action smoothness (curriculum learning)
-    Cfg.reward_scales.velocity_penalty = -0.5       # Velocity penalty (curriculum learning)
-    Cfg.reward_scales.energy_efficiency = -0.001    # Energy efficiency (curriculum learning)
-    Cfg.reward_scales.angular_momentum = -0.2       # Angular momentum penalty (curriculum learning)
-    
-    # Auxiliary rewards
-    Cfg.reward_scales.foot_contact_consistency = 2.0  # Foot contact consistency
-    Cfg.reward_scales.joint_position_regularization = -0.1  # Joint position regularization
+    # 成功奖励
+    Cfg.reward_scales.success_bonus = 8.0       # k_success = 8.0 (论文值)
 
     # Set reward function container  
     Cfg.rewards.reward_container_name = "RecoveryRewardsV2"
-    Cfg.rewards.only_positive_rewards = True  # 使用原工程方式确保奖励不为负
-    Cfg.rewards.only_positive_rewards_ji22_style = False
+    Cfg.rewards.only_positive_rewards = False  # 使用原工程方式确保奖励不为负
+    Cfg.rewards.only_positive_rewards_ji22_style = True
 
     # Domain randomization settings (suitable for recovery task)
     Cfg.domain_rand.randomize_friction = True
@@ -103,32 +93,66 @@ def train_go2w_recovery(headless=True):
     # Create environment
     env = RecoveryEnv(sim_device='cuda:0', headless=headless, cfg=Cfg)
     
-    # Debug: Print actual observation dimensions
-    print(f"DEBUG: env.num_obs = {env.num_obs}")
-    print(f"DEBUG: env.num_privileged_obs = {env.num_privileged_obs}")
-    print(f"DEBUG: Cfg.env.num_observations = {Cfg.env.num_observations}")
-    print(f"DEBUG: Cfg.env.num_observation_history = {Cfg.env.num_observation_history}")
-    print(f"DEBUG: env.obs_buf.shape = {env.obs_buf.shape}")
-    print(f"DEBUG: env.privileged_obs_buf.shape = {env.privileged_obs_buf.shape}")
-
+    # Initialize curriculum learning
+    env.env_curriculum_factor = 0.0
+    
     # Log experiment parameters
     logger.log_params(AC_Args=vars(AC_Args), PPO_Args=vars(PPO_Args), RunnerArgs=vars(RunnerArgs),
                       Cfg=vars(Cfg))
 
     # Wrap environment
     env = HistoryWrapper(env)
-    
-    # Debug: Print history wrapper dimensions
-    print(f"DEBUG: env.num_obs_history = {env.num_obs_history}")
-    print(f"DEBUG: Expected total input = obs_history + privileged_obs = {env.num_obs_history} + {env.num_privileged_obs} = {env.num_obs_history + env.num_privileged_obs}")
-    
+
     # Create trainer
     gpu_id = 0
     runner = Runner(env, device=f"cuda:{gpu_id}")
-    
-    # Start training
-    runner.learn(num_learning_iterations=50000, init_at_random_ep_len=True, eval_freq=500)
 
+    # ========= 错开课程学习更新 =========
+    TOTAL_UPDATES = 50000
+    CHUNK = 2500                      # 每段更新步数
+    ENV_CURRICULUM_CHUNK = 10000      # 环境课程学习更新周期（慢）
+    
+    for it in range(0, TOTAL_UPDATES, CHUNK):
+        # 奖励函数课程学习进度（快，每2500步更新）
+        reward_progress = min(1.0, it / TOTAL_UPDATES)
+        
+        # 初始状态课程学习进度（慢，每10000步更新）
+        env_progress = min(1.0, (it // ENV_CURRICULUM_CHUNK) * ENV_CURRICULUM_CHUNK / TOTAL_UPDATES)
+
+        print(f"[Curriculum] Step {it}: Reward progress={reward_progress:.3f}, Env progress={env_progress:.3f}")
+
+        # 1) 奖励权重课程学习（快节奏）
+        Cfg.reward_scales.smoothness = 0.10 * reward_progress
+        Cfg.reward_scales.joint_acc  = 1e-3 * reward_progress
+        Cfg.reward_scales.power      = 1e-4 * reward_progress
+        Cfg.reward_scales.angvel     = 0.01 * reward_progress
+
+        # 2) 奖励函数阈值课程学习（快节奏）
+        try:
+            base_env = env.unwrapped if hasattr(env, "unwrapped") else env
+            if hasattr(base_env, "reward_container") and hasattr(base_env.reward_container, "update_curriculum"):
+                base_env.reward_container.update_curriculum(reward_progress)
+        except Exception as e:
+            print(f"[WARN] reward curriculum update skipped: {e}")
+
+        # 3) 初始状态课程学习（慢节奏）- 传递给环境
+        try:
+            base_env = env.unwrapped if hasattr(env, "unwrapped") else env
+            if hasattr(base_env, "set_env_curriculum"):
+                base_env.set_env_curriculum(env_progress)
+            # 设置环境属性供环境内部使用
+            base_env.env_curriculum_factor = env_progress
+        except Exception as e:
+            print(f"[WARN] env curriculum update skipped: {e}")
+
+        # 4) 域随机化课程学习（使用环境进度）
+        def lerp(a, b, t): return a + (b - a) * t
+        Cfg.domain_rand.friction_range     = [lerp(0.8, 0.4, env_progress), lerp(1.2, 1.8, env_progress)]
+        Cfg.domain_rand.restitution_range  = [lerp(0.0, 0.0, env_progress), lerp(0.3, 0.4, env_progress)]
+        Cfg.domain_rand.added_mass_range   = [lerp(-0.0, -0.5, env_progress), lerp(0.0, 2.0, env_progress)]
+
+        # 5) 本段训练
+        runner.learn(num_learning_iterations=CHUNK, init_at_random_ep_len=True, eval_freq=500)
 
 if __name__ == '__main__':
     from pathlib import Path
@@ -161,4 +185,4 @@ if __name__ == '__main__':
                 """, filename=".charts.yml", dedent=True)
 
     # Start training
-    train_go2w_recovery(headless=False)  # 与原工程保持一致，启用可视化界面以支持视频录制
+    train_go2w_recovery(headless=True)  # 与原工程保持一致，启用可视化界面以支持视频录制
