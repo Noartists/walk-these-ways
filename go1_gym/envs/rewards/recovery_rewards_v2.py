@@ -89,14 +89,14 @@ class RecoveryRewardsV2:
         """关节加速度惩罚 - 只在接近成功时优化"""
         if hasattr(self.env, 'last_dof_vel'):
             joint_acc = (self.env.dof_vel - self.env.last_dof_vel) / self.env.dt
-            acc_penalty = torch.sum(joint_acc ** 2, dim=-1)
+            acc_penalty = torch.mean(joint_acc ** 2, dim=-1)  # 使用mean而不是sum，避免过大
             return -acc_penalty * self.get_near_success()
         else:
             return torch.zeros(self.env.num_envs, device=self.env.device)
 
     def _reward_power(self):
         """功率惩罚 - 只在接近成功时优化"""
-        power = torch.sum(torch.clamp(self.env.torques * self.env.dof_vel, min=0.), dim=-1)
+        power = torch.mean(torch.clamp(self.env.torques * self.env.dof_vel, min=0.), dim=-1)  # 使用mean避免过大
         return -power * self.get_near_success()
 
     def _reward_angvel(self):

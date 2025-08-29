@@ -52,15 +52,15 @@ def train_go2w_recovery(headless=True):
     # 论文版奖励权重设计 - 所有权重在此统一设置
     # 基础奖励（总是计算）
     Cfg.reward_scales.orientation = 2.0         # k_orient = 2.0 (论文值)
-    Cfg.reward_scales.height = 0.5              # k_h_shp = 0.5 (论文值)
-    Cfg.reward_scales.posture = 7.5             # k_posture = 1.5 * exp(-5.0) scaling
-    Cfg.reward_scales.time_penalty = 0.02       # k_time = 0.02 (取绝对值)
+    Cfg.reward_scales.height = 0.5              # k_h_shp = 0.5 (论文值)  
+    Cfg.reward_scales.posture = 1.5             # k_posture = 1.5 (论文值，exp(-d)已在函数中)
+    Cfg.reward_scales.time_penalty = 0.02       # k_time = 0.02 (论文值，取绝对值)
     Cfg.reward_scales.nonfoot_impact = 0.5      # k_impact = 0.5 (论文值)
     
     # 精细化奖励（只在near_success时计算）
     Cfg.reward_scales.smoothness = 0.1          # k_smooth = 0.1 (论文值)
-    Cfg.reward_scales.joint_acc = 1e-3          # k_jacc = 1e-3 (论文值) 
-    Cfg.reward_scales.power = 1e-4              # k_power = 1e-4 (论文值)
+    Cfg.reward_scales.joint_acc = 0.016         # k_jacc = 1e-3 * 16 (因为改成mean需要补偿) 
+    Cfg.reward_scales.power = 0.0016            # k_power = 1e-4 * 16 (因为改成mean需要补偿)
     Cfg.reward_scales.angvel = 0.01             # k_angvel = 0.01 (论文值)
     
     # 成功奖励
@@ -123,8 +123,8 @@ def train_go2w_recovery(headless=True):
 
         # 1) 奖励权重课程学习（快节奏）
         Cfg.reward_scales.smoothness = 0.10 * reward_progress
-        Cfg.reward_scales.joint_acc  = 1e-3 * reward_progress
-        Cfg.reward_scales.power      = 1e-4 * reward_progress
+        Cfg.reward_scales.joint_acc  = 0.016 * reward_progress  # 调整后的值
+        Cfg.reward_scales.power      = 0.0016 * reward_progress # 调整后的值
         Cfg.reward_scales.angvel     = 0.01 * reward_progress
 
         # 2) 奖励函数阈值课程学习（快节奏）
@@ -185,4 +185,4 @@ if __name__ == '__main__':
                 """, filename=".charts.yml", dedent=True)
 
     # Start training
-    train_go2w_recovery(headless=True)  # 与原工程保持一致，启用可视化界面以支持视频录制
+    train_go2w_recovery(headless=False)  # 与原工程保持一致，启用可视化界面以支持视频录制

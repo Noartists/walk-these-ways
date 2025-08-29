@@ -58,124 +58,29 @@ def config_go2w_recovery(Cnfg: Union[Cfg, Meta]):
 
     _ = Cnfg.rewards
     _.soft_dof_pos_limit = 0.9
-    _.base_height_target = 0.34
+    _.base_height_target = 0.42  # Go2w站立高度，比Go1稍高
     _.target_roll = 0.0  # 目标roll角度
     _.target_pitch = 0.0  # 目标pitch角度
-    _.recovery_timeout = 10.0  # recovery超时时间(秒)
     _.max_reward = None  # 奖励上限，None表示无限制
 
-    _ = Cnfg.reward_scales
-    _.torques = -0.0001
-    _.action_rate = -0.01
-    _.dof_pos_limits = -10.0
-    _.orientation_recovery = 10.0  # 姿态恢复奖励
-    _.height_recovery = 5.0  # 高度恢复奖励
-    _.stability = 2.0  # 稳定性奖励
-    _.ground_contact = 3.0  # 接触地面奖励
-    _.energy_penalty = -0.5  # 能耗惩罚
-    _.angular_velocity_penalty = -1.0  # 角速度惩罚
-    _.success_bonus = 100.0  # 成功恢复奖励
+    # 奖励权重由训练脚本统一管理，这里只保留必要的基础配置
 
     _ = Cnfg.terrain
     _.mesh_type = 'plane'  # Recovery在平地上进行
     _.measure_heights = False
-    _.terrain_noise_magnitude = 0.0
-    _.teleport_robots = True
-    _.border_size = 50
-    
-    # Recovery训练的地形参数
-    _.horizontal_scale = 0.1
-    _.vertical_scale = 0.005
     _.static_friction = 1.0
     _.dynamic_friction = 1.0
     _.restitution = 0.0
-    _.terrain_length = 8.
-    _.terrain_width = 8.
-    _.num_rows = 10
-    _.num_cols = 20
-    _.teleport_thresh = 2.0
-    _.x_offset = 0.0  # 添加缺失的 x_offset
-    _.x_init_offset = 0.0
-    _.y_init_offset = 0.0
-
-    _.terrain_proportions = [0, 0, 0, 0, 0, 0, 0, 0, 1.0]
-    _.curriculum = False
 
     _ = Cnfg.env
-    _.num_observations = 86  # 论文式观察空间: 3+3+16+16+16+16+16 = 86
-    _.observe_vel = True
     _.num_envs = 4000
     _.num_actions = 16
-    _.episode_length_s = 20  # 20秒episode长度，给足够时间recovery
-    _.observe_two_prev_actions = False  # 不需要，因为有历史信息
-    _.observe_yaw = False  # 不需要，重力向量已包含方向信息
-    _.num_scalar_observations = 86
-    
-    # 特权观测配置 - 与原工程保持一致
-    _.priv_observe_friction = False
-    _.priv_observe_friction_indep = False
-    _.priv_observe_ground_friction = False
-    _.priv_observe_ground_friction_per_foot = False
-    _.priv_observe_restitution = False
-    _.priv_observe_base_mass = False
-    _.priv_observe_com_displacement = False
-    _.priv_observe_motor_strength = False
-    _.priv_observe_motor_offset = False
-    _.priv_observe_joint_friction = False
-    _.priv_observe_Kp_factor = False
-    _.priv_observe_Kd_factor = False
-    _.priv_observe_contact_forces = False
-    _.priv_observe_contact_states = False
-    _.priv_observe_body_velocity = False
-    _.priv_observe_foot_height = False
-    _.priv_observe_body_height = False
-    _.priv_observe_gravity = False
-    _.priv_observe_terrain_type = False
-    _.priv_observe_clock_inputs = False
-    _.priv_observe_doubletime_clock_inputs = False
-    _.priv_observe_halftime_clock_inputs = False
-    _.priv_observe_desired_contact_states = False
-    _.priv_observe_dummy_variable = False
-    
-    # 只使用2个特权信息（和原工程一致）
-    _.num_privileged_obs = 2
+    _.episode_length_s = 15  # 与训练脚本保持一致
+    _.num_privileged_obs = 2  # 简化的特权观测
 
     _ = Cnfg.commands
-    _.heading_command = False
-    _.resampling_time = 100.0  # Recovery不需要命令切换
-    _.command_curriculum = False
     _.num_commands = 0  # Recovery任务不需要外部命令
 
-    _ = Cnfg.domain_rand
-    # Recovery任务的随机化设置
-    _.randomize_base_mass = True
-    _.added_mass_range = [-1, 3]
-    _.push_robots = False  # Recovery时不推机器狗
-    _.max_push_vel_xy = 0.0
-    _.randomize_friction = True
-    _.friction_range = [0.3, 1.5]  # 适中的摩擦力范围
-    _.randomize_restitution = False
-    _.restitution_range = [0.0, 0.1]
-    _.restitution = 0.5  # 与原工程保持一致的地面反弹系数
-    _.randomize_com_displacement = True
-    _.com_displacement_range = [-0.05, 0.05]  # 较小的重心偏移
-    _.randomize_motor_strength = True
-    _.motor_strength_range = [0.9, 1.1]
-    _.randomize_Kp_factor = False
-    _.Kp_factor_range = [0.8, 1.3]
-    _.randomize_Kd_factor = False
-    _.Kd_factor_range = [0.5, 1.5]
-    _.randomize_motor_offset = False
-    _.motor_offset_range = [0.0, 0.0]
-    _.rand_interval_s = 10
-    
-    # Recovery特有的随机化
-    _.randomize_initial_pose = True
-    _.initial_roll_range = [-3.14, 3.14]  # 随机初始roll角度
-    _.initial_pitch_range = [-1.57, 1.57]  # 随机初始pitch角度
-    _.initial_yaw_range = [-3.14, 3.14]  # 随机初始yaw角度
-    _.initial_height_range = [0.1, 0.8]  # 随机初始高度
-    _.randomize_initial_joint_positions = True
-    _.initial_joint_noise_range = [-0.3, 0.3]  # 关节初始位置噪声
+    # 域随机化由训练脚本统一管理，避免重复配置
 
 print(">>> DEFINED config_go2w_recovery")
