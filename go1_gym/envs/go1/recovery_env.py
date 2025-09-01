@@ -359,3 +359,12 @@ class RecoveryEnv(LeggedRobot):
         for name, scale in new_scales.items():
             if name in self.reward_scales:
                 self.reward_scales[name] = scale * self.dt
+
+    def _compute_torques(self, actions):
+        """Recovery任务：禁用轮子，专注腿部恢复"""
+        # 保持16维动作兼容性，但轮子动作清零
+        actions_masked = actions.clone()
+        # 轮子索引：[3, 7, 11, 15] 对应 FL_foot, FR_foot, RL_foot, RR_foot
+        actions_masked[:, [3, 7, 11, 15]] = 0.0  
+        # 调用父类方法处理masked actions
+        return super()._compute_torques(actions_masked)

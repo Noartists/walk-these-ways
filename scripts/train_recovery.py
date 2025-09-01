@@ -63,15 +63,24 @@ def train_go2w_recovery(headless=True):
     # Set reward function container  
     Cfg.rewards.reward_container_name = "RecoveryRewardsV2"
     Cfg.rewards.only_positive_rewards = False  # Recovery任务允许负奖励
-    Cfg.rewards.only_positive_rewards_ji22_style = False  # 关闭错误的实现
+    Cfg.rewards.only_positive_rewards_ji22_style = True   # 与原工程保持一致
+    Cfg.rewards.sigma_rew_neg = 0.02  # 与原工程保持一致
 
-    # Domain randomization settings (suitable for recovery task)
+    # Domain randomization settings (参考原工程)
     Cfg.domain_rand.randomize_friction = True
-    Cfg.domain_rand.friction_range = [0.3, 1.5]
+    Cfg.domain_rand.friction_range = [0.1, 3.0]  # 与原工程一致
+    Cfg.domain_rand.randomize_restitution = True
+    Cfg.domain_rand.restitution_range = [0.0, 0.4]  # 与原工程一致
     Cfg.domain_rand.randomize_base_mass = True
-    Cfg.domain_rand.added_mass_range = [-0.5, 2.0]
+    Cfg.domain_rand.added_mass_range = [-1.0, 3.0]  # 与原工程一致
     Cfg.domain_rand.randomize_motor_strength = True
-    Cfg.domain_rand.motor_strength_range = [0.9, 1.1]
+    Cfg.domain_rand.motor_strength_range = [0.9, 1.1]  # 与原工程一致
+    Cfg.domain_rand.randomize_motor_offset = True
+    Cfg.domain_rand.motor_offset_range = [-0.02, 0.02]  # 与原工程一致
+    Cfg.domain_rand.randomize_gravity = True
+    Cfg.domain_rand.gravity_range = [-1.0, 1.0]  # 与原工程一致
+    Cfg.domain_rand.gravity_rand_interval_s = 8.0  # 与原工程一致
+    Cfg.domain_rand.gravity_impulse_duration = 0.99  # 与原工程一致
     
     # Training parameter adjustment
     Cfg.env.episode_length_s = 15  # Each episode 15 seconds

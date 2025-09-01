@@ -73,28 +73,28 @@ class RecoveryRewardsV2:
         """动作平滑度奖励 - 通过课程学习权重控制"""
         if hasattr(self.env, 'last_actions'):
             diff = torch.norm(self.env.actions - self.env.last_actions, dim=-1)
-            return -diff
+            return torch.exp(-diff)
         else:
-            return torch.zeros(self.env.num_envs, device=self.env.device)
+            return torch.ones(self.env.num_envs, device=self.env.device)
 
     def _reward_joint_acc(self):
         """关节加速度惩罚 - 通过课程学习权重控制"""
         if hasattr(self.env, 'last_dof_vel'):
             joint_acc = (self.env.dof_vel - self.env.last_dof_vel) / self.env.dt
             acc_penalty = torch.mean(joint_acc ** 2, dim=-1)  # 使用mean而不是sum，避免过大
-            return -acc_penalty
+            return torch.exp(-acc_penalty)
         else:
-            return torch.zeros(self.env.num_envs, device=self.env.device)
+            return torch.ones(self.env.num_envs, device=self.env.device)
 
     def _reward_power(self):
         """功率惩罚 - 通过课程学习权重控制"""
         power = torch.mean(torch.clamp(self.env.torques * self.env.dof_vel, min=0.), dim=-1)  # 使用mean避免过大
-        return -power
+        return torch.exp(-power)
 
     def _reward_angvel(self):
         """角速度惩罚 - 通过课程学习权重控制"""
         ang_vel_penalty = torch.norm(self.env.base_ang_vel, dim=-1)
-        return -ang_vel_penalty
+        return torch.exp(-ang_vel_penalty)
 
     def _reward_success_bonus(self):
         """成功奖励"""
