@@ -356,9 +356,24 @@ class RecoveryEnv(LeggedRobot):
 
     def update_reward_scales(self, new_scales):
         """更新指定的奖励权重 - 支持课程学习"""
+        need_rebuild = False
         for name, scale in new_scales.items():
             if name in self.reward_scales:
+                # 更新已存在的奖励项
                 self.reward_scales[name] = scale * self.dt
+            else:
+                # 重新添加之前被删除的奖励项（因权重为0被删除）
+                if hasattr(self.reward_container, '_reward_' + name):
+                    self.reward_scales[name] = scale * self.dt
+                    need_rebuild = True
+        
+        # 如果添加了新的奖励项，需要重建函数列表和统计字典
+        if need_rebuild:
+            for name, scale in new_scales.items():
+                if name not in self.reward_names and hasattr(self.reward_container, '_reward_' + name):
+                    self.reward_functions.append(getattr(self.reward_container, '_reward_' + name))
+                    self.reward_names.append(name)
+                    self.episode_sums[name] = torch.zeros(self.num_envs, dtype=torch.float, device=self.device, requires_grad=False)
 
     def _compute_torques(self, actions):
         """Recovery任务：禁用轮子，专注腿部恢复"""
