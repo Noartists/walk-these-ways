@@ -33,8 +33,9 @@ class RecoveryRewardsV2:
         """高度奖励 - 鼓励达到目标高度"""
         h_thr = self.env.cfg.rewards.base_height_target
         base_height = self.env.base_pos[:, 2]
-        # 返回高度差作为原始度量
-        return base_height - h_thr
+        # 使用指数形式，高度越接近目标奖励越大
+        height_diff = torch.abs(base_height - h_thr)
+        return torch.exp(-height_diff)
 
     def _reward_posture(self):
         """姿态奖励 - 鼓励接近目标关节角度（站立姿态）"""
@@ -69,31 +70,31 @@ class RecoveryRewardsV2:
         return -non_feet_contact_forces
 
     def _reward_smoothness(self):
-        """动作平滑度奖励 - 只在接近成功时优化"""
+        """动作平滑度奖励 - 通过课程学习权重控制"""
         if hasattr(self.env, 'last_actions'):
             diff = torch.norm(self.env.actions - self.env.last_actions, dim=-1)
-            return -diff * self.get_near_success()
+            return -diff
         else:
             return torch.zeros(self.env.num_envs, device=self.env.device)
 
     def _reward_joint_acc(self):
-        """关节加速度惩罚 - 只在接近成功时优化"""
+        """关节加速度惩罚 - 通过课程学习权重控制"""
         if hasattr(self.env, 'last_dof_vel'):
             joint_acc = (self.env.dof_vel - self.env.last_dof_vel) / self.env.dt
             acc_penalty = torch.mean(joint_acc ** 2, dim=-1)  # 使用mean而不是sum，避免过大
-            return -acc_penalty * self.get_near_success()
+            return -acc_penalty
         else:
             return torch.zeros(self.env.num_envs, device=self.env.device)
 
     def _reward_power(self):
-        """功率惩罚 - 只在接近成功时优化"""
+        """功率惩罚 - 通过课程学习权重控制"""
         power = torch.mean(torch.clamp(self.env.torques * self.env.dof_vel, min=0.), dim=-1)  # 使用mean避免过大
-        return -power * self.get_near_success()
+        return -power
 
     def _reward_angvel(self):
-        """角速度惩罚 - 只在接近成功时优化"""
+        """角速度惩罚 - 通过课程学习权重控制"""
         ang_vel_penalty = torch.norm(self.env.base_ang_vel, dim=-1)
-        return -ang_vel_penalty * self.get_near_success()
+        return -ang_vel_penalty
 
     def _reward_success_bonus(self):
         """成功奖励"""
@@ -102,27 +103,6 @@ class RecoveryRewardsV2:
 
     # ============ 辅助函数 ============
     
-    def get_near_success(self):
-        """计算near_success条件 - 论文的核心创新"""
-        dot = -self.env.projected_gravity[:, 2]  # 转换为正值，竖直时约为1
-        base_height = self.env.base_pos[:, 2]
-        h_thr = self.env.cfg.rewards.base_height_target
-        
-        # 计算关节姿态距离
-        if hasattr(self.env, 'standing_dof_pos'):
-            target_pos = self.env.standing_dof_pos
-        else:
-            target_pos = self.env.default_dof_pos  # fallback
-        posture_diff = torch.norm(self.env.dof_pos[:, :self.env.num_actuated_dof] - 
-                                target_pos[:, :self.env.num_actuated_dof], dim=-1)
-        
-        # 近似成功的条件
-        near_success = ((dot > self._dot_thr()) &
-                        (base_height > self._beta_h() * h_thr) &
-                        (posture_diff < self._posture_thr())).float()
-        
-        return near_success
-        
     def get_success_mask(self):
         """计算成功条件"""
         # 更严格的成功条件

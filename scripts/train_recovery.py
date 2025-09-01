@@ -46,7 +46,7 @@ def train_go2w_recovery(headless=True):
     # 论文版奖励权重设计 - 所有权重在此统一设置
     # 基础奖励（总是计算）
     Cfg.reward_scales.orientation = 2.0         # k_orient = 2.0 (论文值)
-    Cfg.reward_scales.height = 0.5              # k_h_shp = 0.5 (论文值)  
+    Cfg.reward_scales.height = 1.5              # k_h_shp = 1.5 (论文值)  
     Cfg.reward_scales.posture = 1.5             # k_posture = 1.5 (论文值，exp(-d)已在函数中)
     Cfg.reward_scales.time_penalty = 0.02       # k_time = 0.02 (论文值，取绝对值)
     Cfg.reward_scales.nonfoot_impact = 0.5      # k_impact = 0.5 (论文值)
