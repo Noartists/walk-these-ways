@@ -332,13 +332,8 @@ class RecoveryEnv(LeggedRobot):
         return noise_vec
 
     def compute_reward(self):
-        """重写奖励计算，使用recovery专用奖励V2和课程学习"""
-        from go1_gym.envs.rewards.recovery_rewards_v2 import RecoveryRewardsV2
-        
-        if not hasattr(self, 'recovery_rewards'):
-            self.recovery_rewards = RecoveryRewardsV2(self)
-        
-        # 奖励函数课程学习由训练脚本直接管理
+        """重写奖励计算，使用recovery专用奖励V2"""
+        # reward_container已在_prepare_reward_function中创建，无需重复创建
         
         self.rew_buf[:] = 0.
         for i in range(len(self.reward_functions)):
@@ -358,4 +353,9 @@ class RecoveryEnv(LeggedRobot):
         # Clip reward if necessary
         if self.cfg.rewards.max_reward is not None:
             self.rew_buf = torch.clamp(self.rew_buf, max=self.cfg.rewards.max_reward)
-        
+
+    def update_reward_scales(self, new_scales):
+        """更新指定的奖励权重 - 支持课程学习"""
+        for name, scale in new_scales.items():
+            if name in self.reward_scales:
+                self.reward_scales[name] = scale * self.dt

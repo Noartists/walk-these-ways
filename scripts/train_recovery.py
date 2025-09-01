@@ -103,50 +103,48 @@ def train_go2w_recovery(headless=True):
 
     # ========= 错开课程学习更新 =========
     TOTAL_UPDATES = 50000
-    CHUNK = 2500                      # 每段更新步数
-    ENV_CURRICULUM_CHUNK = 10000      # 环境课程学习更新周期（慢）
-    
+    CHUNK = 2500                       # 每段更新步数
+    ENV_CURRICULUM_CHUNK = 10000       # 环境课程学习更新周期（慢）
+
     for it in range(0, TOTAL_UPDATES, CHUNK):
-        # 奖励函数课程学习进度（快，每2500步更新）
-        reward_progress = min(1.0, it / TOTAL_UPDATES)
-        
-        # 初始状态课程学习进度（慢，每10000步更新）
-        env_progress = min(1.0, (it // ENV_CURRICULUM_CHUNK) * ENV_CURRICULUM_CHUNK / TOTAL_UPDATES)
+        # 用 (it + CHUNK) 让最后一段达到 1.0
+        reward_progress = min(1.0, (it + CHUNK) / TOTAL_UPDATES)
+
+        # 环境课程：每 10000 一档，但最后一段也能到 1.0
+        steps_done = it + CHUNK
+        env_progress_steps = (steps_done // ENV_CURRICULUM_CHUNK)
+        env_progress = min(1.0, env_progress_steps * (ENV_CURRICULUM_CHUNK / TOTAL_UPDATES))
 
         print(f"[Curriculum] Step {it}: Reward progress={reward_progress:.3f}, Env progress={env_progress:.3f}")
 
-        # 1) 奖励权重课程学习（快节奏）
-        Cfg.reward_scales.smoothness = 0.10 * reward_progress
-        Cfg.reward_scales.joint_acc  = 0.016 * reward_progress  # 调整后的值
-        Cfg.reward_scales.power      = 0.0016 * reward_progress # 调整后的值
-        Cfg.reward_scales.angvel     = 0.01 * reward_progress
+        # 统一拿一次 base_env
+        base_env = env.unwrapped if hasattr(env, "unwrapped") else env
 
-        # 2) 奖励函数阈值课程学习（快节奏）
-        try:
-            base_env = env.unwrapped if hasattr(env, "unwrapped") else env
-            if hasattr(base_env, "reward_container") and hasattr(base_env.reward_container, "update_curriculum"):
-                base_env.reward_container.update_curriculum(reward_progress)
-        except Exception as e:
-            print(f"[WARN] reward curriculum update skipped: {e}")
+        # 1) 奖励权重课程（快）- 直接更新env
+        base_env.update_reward_scales({
+            'smoothness': 0.10  * reward_progress,
+            'joint_acc':  0.016 * reward_progress,
+            'power':      0.0016* reward_progress,
+            'angvel':     0.01  * reward_progress
+        })
 
-        # 3) 初始状态课程学习（慢节奏）- 传递给环境
-        try:
-            base_env = env.unwrapped if hasattr(env, "unwrapped") else env
-            if hasattr(base_env, "set_env_curriculum"):
-                base_env.set_env_curriculum(env_progress)
-            # 设置环境属性供环境内部使用
-            base_env.env_curriculum_factor = env_progress
-        except Exception as e:
-            print(f"[WARN] env curriculum update skipped: {e}")
+        # 2)【可选其一】阈值课程：建议删掉这块，避免和 env 内部逻辑打架
+        # if hasattr(base_env, "reward_container") and hasattr(base_env.reward_container, "update_curriculum"):
+        #     base_env.reward_container.update_curriculum(reward_progress)
 
-        # 4) 域随机化课程学习（使用环境进度）
+        # 3) 初始状态课程（慢）——传给环境（阈值若在 env 里也用这个进度）
+        if hasattr(base_env, "set_env_curriculum"):
+            base_env.set_env_curriculum(env_progress)
+        base_env.env_curriculum_factor = env_progress  # 给 env.compute_reward 内部用
+
+        # 4) 域随机化范围（一般在 reset 时才生效）
         def lerp(a, b, t): return a + (b - a) * t
-        Cfg.domain_rand.friction_range     = [lerp(0.8, 0.4, env_progress), lerp(1.2, 1.8, env_progress)]
-        Cfg.domain_rand.restitution_range  = [lerp(0.0, 0.0, env_progress), lerp(0.3, 0.4, env_progress)]
-        Cfg.domain_rand.added_mass_range   = [lerp(-0.0, -0.5, env_progress), lerp(0.0, 2.0, env_progress)]
+        Cfg.domain_rand.friction_range    = [lerp(0.8, 0.4, env_progress), lerp(1.2, 1.8, env_progress)]
+        Cfg.domain_rand.restitution_range = [lerp(0.0, 0.0, env_progress), lerp(0.3, 0.4, env_progress)]
+        Cfg.domain_rand.added_mass_range  = [lerp(0.0, -0.5, env_progress), lerp(0.0, 2.0, env_progress)]
 
         # 5) 本段训练
-        runner.learn(num_learning_iterations=CHUNK, init_at_random_ep_len=True, eval_freq=500)
+        runner.learn(num_learning_iterations=CHUNK, init_at_random_ep_len=True, eval_freq=100)
 
 if __name__ == '__main__':
     from pathlib import Path

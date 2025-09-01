@@ -6,30 +6,21 @@ from isaacgym.torch_utils import *
 class RecoveryRewardsV2:
     def __init__(self, env):
         self.env = env
-        # 课程学习权重调度器
-        self.curriculum_factor = 0.0  # 从0开始，逐步增加到1
 
     def load_env(self, env):
         self.env = env
 
-    def update_curriculum(self, progress):
-        """更新课程学习进度 progress: 0.0 -> 1.0"""
-        self.curriculum_factor = min(1.0, progress)
-
     def _dot_thr(self):
-        # 0.82 → 0.95
-        f = self.curriculum_factor
-        return 0.82 + (0.95 - 0.82) * f
+        # Fixed threshold for dot product (竖直度)
+        return 0.90
 
     def _beta_h(self):
-        # 0.80 → 1.00 （乘以 h_thr 使用）
-        f = self.curriculum_factor
-        return 0.80 + (1.00 - 0.80) * f
+        # Fixed threshold for height multiplier
+        return 0.90
 
     def _posture_thr(self):
-        # 0.60 → 0.30 （L2 距离阈值）
-        f = self.curriculum_factor
-        return 0.60 + (0.30 - 0.60) * f
+        # Fixed threshold for posture L2 distance
+        return 0.40
     # ============ 论文版奖励函数 ============
     
     def _reward_orientation(self):
@@ -146,18 +137,13 @@ class RecoveryRewardsV2:
         posture_diff = torch.norm(self.env.dof_pos[:, :self.env.num_actuated_dof] - 
                                 target_pos[:, :self.env.num_actuated_dof], dim=-1)
         
-        # 成功条件
-        dot_thr_succ      = min(0.99, self._dot_thr() + 0.04)     # 例如: 0.86→0.99
-        posture_thr_succ  = max(0.20, self._posture_thr() - 0.10) # 例如: 0.50→0.20
-        beta_h_succ       = max(1.00, self._beta_h())             # 高度至少到目标
+        # 成功条件 (比near_success更严格)
+        dot_thr_succ      = 0.94     # 竖直度要求更高
+        posture_thr_succ  = 0.30     # 姿态要求更严格  
+        beta_h_succ       = 1.00     # 高度至少到目标
         success = ((dot > dot_thr_succ) &
                    (base_height > beta_h_succ * h_thr) &
                    (posture_diff < posture_thr_succ))
         return success
 
         
-    def get_curriculum_weights(self):
-        """获取当前课程学习的权重"""
-        return {
-            'base_curriculum': self.curriculum_factor,
-        }

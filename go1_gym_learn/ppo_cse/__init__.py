@@ -250,8 +250,8 @@ class Runner:
                     logger.upload_file(file_path=adaptation_module_path, target_path=f"checkpoints/", once=False)
                     logger.upload_file(file_path=body_path, target_path=f"checkpoints/", once=False)
 
-            self.current_learning_iteration += num_learning_iterations
-
+            # self.current_learning_iteration += num_learning_iterations
+            self.current_learning_iteration += 1  
         with logger.Sync():
             logger.torch_save(self.alg.actor_critic.state_dict(), f"checkpoints/ac_weights_{it:06d}.pt")
             logger.duplicate(f"checkpoints/ac_weights_{it:06d}.pt", f"checkpoints/ac_weights_last.pt")
