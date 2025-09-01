@@ -946,7 +946,8 @@ class LeggedRobot(BaseTask):
 
         # ---------- 2) wheels: 速度指令 -> 积分成位置目标 ----------
         # 注意：这里用“未缩放的 actions”来表示速度比例（-1..1），不要用 actions_scaled（那是位置增量语义）
-        wheel_a = actions[:, self._wheel_idx]                             # [-1,1]
+        # 安全起见，将轮子通道硬性夹紧到 [-1, 1]，避免策略未tanh时导致过大角速度
+        wheel_a = torch.clamp(actions[:, self._wheel_idx], -1.0, 1.0)     # [-1,1]
         wheel_omega_cmd = self.wheel_signs * (self.wheel_vel_scale * wheel_a)  # [rad/s]
 
         # 懒初始化轮子的目标角缓存（从默认角度或当前角度开始都行；这里用默认角）

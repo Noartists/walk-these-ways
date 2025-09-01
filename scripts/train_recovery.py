@@ -83,6 +83,8 @@ def train_go2w_recovery(headless=True):
     
     # Training parameter adjustment
     Cfg.env.episode_length_s = 15  # Each episode 15 seconds
+    # 动作幅度限制：恢复任务中将动作裁剪在 [-1, 1] 区间，避免轮子/关节目标过激
+    Cfg.normalization.clip_actions = 1.0
     
     # Enable video recording like original project
     Cfg.env.record_video = True
