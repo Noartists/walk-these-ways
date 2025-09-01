@@ -52,10 +52,10 @@ def train_go2w_recovery(headless=True):
     Cfg.reward_scales.nonfoot_impact = 0.5      # k_impact = 0.5 (论文值)
     
     # 精细化奖励（只在near_success时计算）
-    Cfg.reward_scales.smoothness = 0.1          # k_smooth = 0.1 (论文值)
-    Cfg.reward_scales.joint_acc = 0.016         # k_jacc = 1e-3 * 16 (因为改成mean需要补偿) 
-    Cfg.reward_scales.power = 0.0016            # k_power = 1e-4 * 16 (因为改成mean需要补偿)
-    Cfg.reward_scales.angvel = 0.01             # k_angvel = 0.01 (论文值)
+    Cfg.reward_scales.smoothness = 1.0          # k_smooth = 0.1 (论文值)
+    Cfg.reward_scales.joint_acc = 0.16         # k_jacc = 1e-3 * 16 (因为改成mean需要补偿) 
+    Cfg.reward_scales.power = 0.016            # k_power = 1e-4 * 16 (因为改成mean需要补偿)
+    Cfg.reward_scales.angvel = 0.1             # k_angvel = 0.01 (论文值)
     
     # 成功奖励
     Cfg.reward_scales.success_bonus = 8.0       # k_success = 8.0 (论文值)
@@ -88,8 +88,8 @@ def train_go2w_recovery(headless=True):
     Cfg.env.record_video = True
     Cfg.env.num_recording_envs = 1
     
-    # Terrain settings (与原工程保持一致)
-    Cfg.terrain.mesh_type = "trimesh"  # 改为和原工程一样的trimesh
+    # Terrain settings - 使用最简单的plane避免机器人卡在地形里
+    Cfg.terrain.mesh_type = "plane"  # 完全平坦的平面
     Cfg.terrain.measure_heights = False
     
     # Create environment
@@ -130,16 +130,29 @@ def train_go2w_recovery(headless=True):
 
         # 1) 奖励权重课程（快）- 直接更新env
         base_env.update_reward_scales({
-            'smoothness': 0.10  * reward_progress,
-            'joint_acc':  0.016 * reward_progress,
-            'power':      0.0016* reward_progress,
-            'angvel':     0.01  * reward_progress
+            'smoothness': 1.0  * reward_progress,
+            'joint_acc':  0.16 * reward_progress,
+            'power':      0.016* reward_progress,
+            'angvel':     0.1  * reward_progress
         })
 
         # 2)【可选其一】阈值课程：建议删掉这块，避免和 env 内部逻辑打架
         # if hasattr(base_env, "reward_container") and hasattr(base_env.reward_container, "update_curriculum"):
         #     base_env.reward_container.update_curriculum(reward_progress)
 
+        # if ((it // CHUNK) % 5) == 0:
+        #     base_env = env.unwrapped if hasattr(env, "unwrapped") else env
+        #     rc = getattr(base_env, "reward_container", None)
+        #     if rc is None:  # 兼容你环境里旧的命名
+        #         rc = getattr(base_env, "recovery_rewards", None)
+        #     if rc is not None and hasattr(rc, "debug_rewards"):
+        #         rc.debug_rewards(tag=f"it={it}, rp={reward_progress:.2f}, ep={env_progress:.2f}")
+        #     print("scales:",
+        #           Cfg.reward_scales.smoothness,
+        #           Cfg.reward_scales.joint_acc,
+        #           Cfg.reward_scales.power,
+        #           Cfg.reward_scales.angvel)
+            
         # 3) 初始状态课程（慢）——传给环境（阈值若在 env 里也用这个进度）
         if hasattr(base_env, "set_env_curriculum"):
             base_env.set_env_curriculum(env_progress)

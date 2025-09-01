@@ -66,14 +66,24 @@ def config_go2w_recovery(Cnfg: Union[Cfg, Meta]):
     # 奖励权重由训练脚本统一管理，这里只保留必要的基础配置
 
     _ = Cnfg.terrain
-    _.mesh_type = 'plane'  # Recovery在平地上进行
+    _.mesh_type = 'plane'  # 使用最简单的平面，避免机器人卡在地形里
     _.measure_heights = False
-    _.static_friction = 1.0
+    _.static_friction = 1.0  
     _.dynamic_friction = 1.0
     _.restitution = 0.0
+    # 必需的地形配置属性（从基类复制）
+    _.horizontal_scale = 0.1
+    _.vertical_scale = 0.005
+    _.border_size = 0
+    _.terrain_length = 8.0
+    _.terrain_width = 8.0
+    _.num_rows = 10
+    _.num_cols = 20
+    _.x_offset = 0.0  # 缺失的属性
+    _.teleport_robots = False  # Recovery任务不需要传送机器人
 
     _ = Cnfg.env
-    _.num_envs = 4000
+    _.num_envs = 200
     _.num_actions = 16
     _.episode_length_s = 15  # 与训练脚本保持一致
     _.num_privileged_obs = 2  # 简化的特权观测

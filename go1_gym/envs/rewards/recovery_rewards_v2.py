@@ -7,6 +7,33 @@ class RecoveryRewardsV2:
     def __init__(self, env):
         self.env = env
 
+    # def debug_rewards(self, tag="train"):
+    #     import torch
+    #     with torch.no_grad():
+    #         # 原始量（看量级）
+    #         if hasattr(self.env, "last_actions"):
+    #             diff = (self.env.actions - self.env.last_actions).norm(dim=-1).mean().item()
+    #         else:
+    #             diff = float("nan")
+    #         if hasattr(self.env, "last_dof_vel"):
+    #             acc = (self.env.dof_vel - self.env.last_dof_vel) / self.env.dt
+    #             acc_norm = acc.norm(dim=-1).mean().item()
+    #         else:
+    #             acc_norm = float("nan")
+    #         pos_power = torch.clamp(self.env.torques * self.env.dof_vel, min=0.).mean(dim=-1).mean().item()
+    #         ang_norm  = self.env.base_ang_vel.norm(dim=-1).mean().item()
+
+    #         # 奖励均值（看是不是被压到 ≈0）
+    #         rs = {
+    #             "smoothness": self._reward_smoothness().mean().item(),
+    #             "joint_acc":  self._reward_joint_acc().mean().item(),
+    #             "power":      self._reward_power().mean().item(),
+    #             "angvel":     self._reward_angvel().mean().item(),
+    #         }
+    #         print(f"[DBG {tag}] "
+    #               f"diff={diff:.3f} acc={acc_norm:.3f} power={pos_power:.3f} ang={ang_norm:.3f} | "
+    #               f"r_s={rs['smoothness']:.5f} r_a={rs['joint_acc']:.5f} r_p={rs['power']:.5f} r_w={rs['angvel']:.5f}")
+
     def load_env(self, env):
         self.env = env
 

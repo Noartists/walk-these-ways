@@ -14,6 +14,9 @@ class RecoveryEnv(LeggedRobot):
         if num_envs is not None:
             cfg.env.num_envs = num_envs
 
+        # 确保使用正确的设备
+        self.sim_device = sim_device
+        
         sim_params = gymapi.SimParams()
         gymutil.parse_sim_config(vars(cfg.sim), sim_params)
         super().__init__(cfg, sim_params, physics_engine, sim_device, headless, eval_cfg, initial_dynamics_dict)
@@ -63,7 +66,7 @@ class RecoveryEnv(LeggedRobot):
         num_resets = len(env_ids)
         
         # 坐姿高度（基本坐姿）
-        sitting_height = 0.07  # 坐姿大约7cm高
+        sitting_height = 0.12  # 提高坐姿高度至12cm，避免身体贴地
         self.root_states[env_ids, 2] = sitting_height
         
         # 基本坐姿：水平，无roll/pitch/yaw
@@ -385,3 +388,19 @@ class RecoveryEnv(LeggedRobot):
         torques[:, wheel_indices] *= 0.1  # 大幅减小轮子扭矩
         
         return torques
+
+    def _get_env_origins(self, env_ids, cfg):
+        """重写环境原点设置，确保tensor在正确设备上"""
+        num_envs = len(env_ids)
+        num_cols = int(np.sqrt(num_envs))
+        num_rows = int(np.ceil(num_envs / num_cols))
+        spacing = cfg.terrain.terrain_width
+        
+        # 确保tensor在正确设备上
+        xx, yy = torch.meshgrid(torch.arange(num_rows, device=self.device), 
+                               torch.arange(num_cols, device=self.device), 
+                               indexing='ij')
+        
+        self.env_origins[env_ids, 0] = spacing * xx.flatten()[:len(env_ids)]
+        self.env_origins[env_ids, 1] = spacing * yy.flatten()[:len(env_ids)]  
+        self.env_origins[env_ids, 2] = 0.0  # 平地上，z=0
