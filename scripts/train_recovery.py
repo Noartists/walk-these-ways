@@ -145,9 +145,6 @@ def train_go2w_recovery(headless=True):
             base_env.set_env_curriculum(env_progress)
         base_env.env_curriculum_factor = env_progress  # 给 env.compute_reward 内部用
 
-        # 4) 域随机化已在初始化时设置，无需动态调整（Cfg修改不会同步到已创建的env）
-
-        # 5) 本段训练
         runner.learn(num_learning_iterations=CHUNK, init_at_random_ep_len=True, eval_freq=100)
 
 if __name__ == '__main__':

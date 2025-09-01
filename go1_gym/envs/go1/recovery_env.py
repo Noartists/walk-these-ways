@@ -376,10 +376,12 @@ class RecoveryEnv(LeggedRobot):
                     self.episode_sums[name] = torch.zeros(self.num_envs, dtype=torch.float, device=self.device, requires_grad=False)
 
     def _compute_torques(self, actions):
-        """Recovery任务：禁用轮子，专注腿部恢复"""
-        # 保持16维动作兼容性，但轮子动作清零
-        actions_masked = actions.clone()
-        # 轮子索引：[3, 7, 11, 15] 对应 FL_foot, FR_foot, RL_foot, RR_foot
-        actions_masked[:, [3, 7, 11, 15]] = 0.0  
-        # 调用父类方法处理masked actions
-        return super()._compute_torques(actions_masked)
+        """Recovery任务：让轮子自由转动，不锁定位置"""
+        # 调用父类方法，但可能需要调整轮子控制策略
+        torques = super()._compute_torques(actions)
+        
+        # 减小轮子关节的扭矩，让它们更容易转动（避免被"粘住"）
+        wheel_indices = [3, 7, 11, 15]  # FL_foot, FR_foot, RL_foot, RR_foot
+        torques[:, wheel_indices] *= 0.1  # 大幅减小轮子扭矩
+        
+        return torques
