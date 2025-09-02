@@ -7,6 +7,7 @@ def train_go2w_recovery(headless=True):
 
     from go1_gym.envs.base.legged_robot_config import Cfg
     from go1_gym.envs.go1.go2w_recovery_config import config_go2w_recovery
+    
     from go1_gym.envs.go1.recovery_env import RecoveryEnv
 
     from ml_logger import logger
@@ -43,19 +44,20 @@ def train_go2w_recovery(headless=True):
     Cfg.env.num_scalar_observations = 86
     Cfg.commands.num_commands = 0  # 无外部命令
 
-    # 论文版奖励权重设计 - 所有权重在此统一设置
+    # Recovery专用奖励权重设计 - 突出关节角度目标
     # 基础奖励（总是计算）
-    Cfg.reward_scales.orientation = 2.0         # k_orient = 2.0 (论文值)
-    Cfg.reward_scales.height = 1.5              # k_h_shp = 1.5 (论文值)  
-    Cfg.reward_scales.posture = 1.5             # k_posture = 1.5 (论文值，exp(-d)已在函数中)
+    Cfg.reward_scales.posture = 30.0            # 最高权重：强力鼓励达到目标关节角度
+    Cfg.reward_scales.height = 1.0              # 中等权重：配合关节角度的高度变化
+    Cfg.reward_scales.orientation = 0.1         # 最低权重：基本都竖直，不是主要难点
     Cfg.reward_scales.time_penalty = 0.02       # k_time = 0.02 (论文值，取绝对值)
     Cfg.reward_scales.nonfoot_impact = 0.5      # k_impact = 0.5 (论文值)
     
-    # 精细化奖励（只在near_success时计算）
-    Cfg.reward_scales.smoothness = 1.0          # k_smooth = 0.1 (论文值)
-    Cfg.reward_scales.joint_acc = 0.16         # k_jacc = 1e-3 * 16 (因为改成mean需要补偿) 
-    Cfg.reward_scales.power = 0.016            # k_power = 1e-4 * 16 (因为改成mean需要补偿)
-    Cfg.reward_scales.angvel = 0.1             # k_angvel = 0.01 (论文值)
+    # 精细化奖励项（随课程学习增强，鼓励平滑运动）
+    # 注意：这些函数内部已经是exp(-x)形式，自带惩罚机制，权重应为正
+    # Cfg.reward_scales.smoothness = 1.0          # 正值：奖励平滑运动 (exp(-diff))
+    # Cfg.reward_scales.joint_acc = 0.16         # 正值：奖励小加速度 (exp(-acc))
+    # Cfg.reward_scales.power = 0.016            # 正值：奖励低功耗 (exp(-power)) - 暂时注释
+    Cfg.reward_scales.angvel = 0.1             # 正值：奖励小角速度 (exp(-angvel))
     
     # 成功奖励
     Cfg.reward_scales.success_bonus = 8.0       # k_success = 8.0 (论文值)
@@ -132,9 +134,9 @@ def train_go2w_recovery(headless=True):
 
         # 1) 奖励权重课程（快）- 直接更新env
         base_env.update_reward_scales({
-            'smoothness': 1.0  * reward_progress,
-            'joint_acc':  0.16 * reward_progress,
-            'power':      0.016* reward_progress,
+            # 'smoothness': 1.0  * reward_progress,
+            # 'joint_acc':  0.16 * reward_progress,
+            # 'power':      0.016* reward_progress,  # 暂时注释扭矩奖励
             'angvel':     0.1  * reward_progress
         })
 

@@ -57,10 +57,9 @@ class RecoveryRewardsV2:
         return reward
 
     def _reward_height(self):
-        """高度奖励 - 鼓励达到目标高度"""
+        """高度惩罚 - 离目标高度越远惩罚越大"""
         h_thr = self.env.cfg.rewards.base_height_target
         base_height = self.env.base_pos[:, 2]
-        # 使用指数形式，高度越接近目标奖励越大
         height_diff = torch.abs(base_height - h_thr)
         return torch.exp(-height_diff)
 

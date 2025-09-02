@@ -30,11 +30,40 @@ class RecoveryEnv(LeggedRobot):
         self.add_noise = cfg.noise.add_noise
         self.noise_scale_vec = self._get_noise_scale_vec(cfg)
         
-        # 定义站立姿态（目标姿态）用于奖励计算
-        self.standing_dof_pos = self.default_dof_pos.clone()  # 以默认姿态为站立姿态
+        # 定义站立姿态（目标姿态）用于奖励计算 - 独立于default_dof_pos
+        standing_angles = torch.zeros(self.num_dof, device=self.device)
+        # 站立角度设置
+        standing_angles[0] = 0.0    # FL_hip
+        standing_angles[1] = 0.67   # FL_thigh
+        standing_angles[2] = -1.3   # FL_calf
+        standing_angles[3] = 0.0    # FL_foot
+        
+        standing_angles[4] = 0.0    # FR_hip
+        standing_angles[5] = 0.67   # FR_thigh
+        standing_angles[6] = -1.3   # FR_calf
+        standing_angles[7] = 0.0    # FR_foot
+        
+        standing_angles[8] = 0.0    # RL_hip
+        standing_angles[9] = 0.67   # RL_thigh
+        standing_angles[10] = -1.3  # RL_calf
+        standing_angles[11] = 0.0   # RL_foot
+        
+        standing_angles[12] = 0.0   # RR_hip
+        standing_angles[13] = 0.67  # RR_thigh
+        standing_angles[14] = -1.3  # RR_calf
+        standing_angles[15] = 0.0   # RR_foot
+        
+        # 扩展为适合所有环境的2维tensor
+        self.standing_dof_pos = standing_angles.unsqueeze(0).repeat(self.num_envs, 1)
         
         # 环境课程学习进度（由训练脚本控制）
         self.env_curriculum_factor = 0.0
+        
+        # 仅对轮子关节关闭位置控制（只保留阻尼），其余沿用基类PD/执行器逻辑
+        # 依赖基类在 _create_envs 中收集的 self.wheel_indices
+        if hasattr(self, 'wheel_indices') and self.wheel_indices.numel() > 0:
+            # Kp_factors 设为 0 以禁用 P 项，保持 D 阻尼
+            self.Kp_factors[:, self.wheel_indices] = 0.0
         
     def set_env_curriculum(self, progress):
         """设置环境课程学习进度（由训练脚本调用）"""
@@ -42,32 +71,34 @@ class RecoveryEnv(LeggedRobot):
         
 
     def reset_idx(self, env_ids):
-        """重写reset_idx以实现recovery特有的初始化"""
+        """在保留基类重置流程的基础上，叠加 Recovery 的自定义初始化。"""
         if len(env_ids) == 0:
             return
 
-        # 先调用父类的reset
+        # 先执行基类完整重置（命令采样、属性随机化、_reset_dofs/_reset_root_states、缓冲区/lag清理、extras统计等）
         super().reset_idx(env_ids)
 
-        # Recovery特有的随机初始化  
-        if self.cfg.domain_rand.randomize_initial_pose:
-            self._randomize_initial_pose(env_ids)  # 设置基本坐姿
-        
+        # 再叠加 Recovery 特有初始化：坐姿、姿态、速度清零与合适高度
+        # 1) 坐姿关节
         if self.cfg.domain_rand.randomize_initial_joint_positions:
-            self._randomize_initial_joint_positions(env_ids)  # 关节噪声产生多样性
+            self._randomize_initial_joint_positions(env_ids)
 
-        # 重新设置机器狗状态
+        # 2) 姿态/速度清零
+        if self.cfg.domain_rand.randomize_initial_pose:
+            self._randomize_initial_pose(env_ids)
+
+        # 3) 设置合理高度与位置（基于 env_origins）
+        self.root_states[env_ids, :3] = self.env_origins[env_ids]
+        self.root_states[env_ids, 2] = 0.15
+        self.root_states[env_ids, 7:13] = 0.0
+        self.dof_vel[env_ids] = 0.0
+
+        # 4) 写回仿真器
         self._set_randomized_states(env_ids)
-        
-        # 环境初始化课程学习由训练脚本统一管理
 
     def _randomize_initial_pose(self, env_ids):
-        """设置基本坐姿 - 姿态变化由关节噪声自然产生"""
+        """设置基本坐姿 - 通过稳定后获取真实高度"""
         num_resets = len(env_ids)
-        
-        # 坐姿高度（基本坐姿）
-        sitting_height = 0.12  # 提高坐姿高度至12cm，避免身体贴地
-        self.root_states[env_ids, 2] = sitting_height
         
         # 基本坐姿：水平，无roll/pitch/yaw
         roll = torch.zeros(num_resets, device=self.device)
@@ -80,6 +111,27 @@ class RecoveryEnv(LeggedRobot):
         # 初始速度清零（静止坐姿）
         self.root_states[env_ids, 7:10] = 0  # 线速度清零
         self.root_states[env_ids, 10:13] = 0  # 角速度清零
+
+    def _calculate_sitting_height_from_joints(self, env_ids):
+        """从每个环境的实际关节角度计算对应的基体高度"""
+        # Go2w腿部尺寸（估算）
+        thigh_length = 0.213  # 大腿长度
+        calf_length = 0.213   # 小腿长度  
+        base_to_hip = 0.08    # 躯体中心到髋关节距离
+        
+        # 获取当前关节角度（以FL腿为代表计算高度）
+        thigh_angles = self.dof_pos[env_ids, 1]  # FL_thigh角度
+        calf_angles = self.dof_pos[env_ids, 2]   # FL_calf角度
+        
+        # 计算每个环境的坐姿高度
+        thigh_z = -thigh_length * torch.sin(thigh_angles)
+        calf_relative_angles = thigh_angles + calf_angles
+        calf_z = thigh_z - calf_length * torch.sin(calf_relative_angles)
+        
+        # 基体高度 = 髋关节到基体距离 + 髋关节到地面距离
+        sitting_heights = base_to_hip + torch.abs(calf_z)
+        
+        return sitting_heights
 
     def _randomize_initial_joint_positions(self, env_ids):
         """随机化初始关节位置 - 基于坐姿+课程学习噪声"""
@@ -94,60 +146,64 @@ class RecoveryEnv(LeggedRobot):
         
         # 设置坐姿角度 - 按照你指定的角度
         # FL (前左): 0.46, 1.32, -2.72
-        sitting_angles[0] = 0.46   # FL_hip
+        sitting_angles[0] = 0.3   # FL_hip
         sitting_angles[1] = 1.32   # FL_thigh  
         sitting_angles[2] = -2.72  # FL_calf
         # 轮子保持默认 sitting_angles[3] = 0
         
         # FR (前右): -0.46, 1.32, -2.72  
-        sitting_angles[4] = -0.46  # FR_hip
+        sitting_angles[4] = -0.3  # FR_hip
         sitting_angles[5] = 1.32   # FR_thigh
         sitting_angles[6] = -2.72  # FR_calf
         # 轮子保持默认 sitting_angles[7] = 0
         
         # RL (后左): 0.46, 1.32, -2.72
-        sitting_angles[8] = 0.46   # RL_hip
+        sitting_angles[8] = 0.3   # RL_hip
         sitting_angles[9] = 1.32   # RL_thigh
         sitting_angles[10] = -2.72 # RL_calf
         # 轮子保持默认 sitting_angles[11] = 0
         
         # RR (后右): -0.46, 1.32, -2.72
-        sitting_angles[12] = -0.46 # RR_hip
+        sitting_angles[12] = -0.3 # RR_hip
         sitting_angles[13] = 1.32  # RR_thigh  
         sitting_angles[14] = -2.72 # RR_calf
         # 轮子保持默认 sitting_angles[15] = 0
         
-        # 使用环境课程学习进度调整关节噪声
-        progress = getattr(self, 'env_curriculum_factor', 0.0)
-        
-        if progress < 0.3:
-            # 保守噪声
-            hip_noise = 0.1    # ±0.1 rad (±6°)
-            thigh_noise = 0.2  # ±0.2 rad (±11°)  
-            calf_noise = 0.3   # ±0.3 rad (±17°)
-        elif progress < 0.7:
-            # 适中噪声
-            hip_noise = 0.2    # ±0.2 rad (±11°)
-            thigh_noise = 0.3  # ±0.3 rad (±17°)
-            calf_noise = 0.5   # ±0.5 rad (±29°)
-        else:
-            # 大幅噪声
-            hip_noise = 0.3    # ±0.3 rad (±17°)
-            thigh_noise = 0.4  # ±0.4 rad (±23°)
-            calf_noise = 0.6   # ±0.6 rad (±34°)
-        
-        # 为每个环境添加噪声
+        # 为每个环境设置基本坐姿（先不加噪声，测试基本姿态）
         joint_poses = sitting_angles.unsqueeze(0).repeat(num_resets, 1)
         
-        for i in range(4):  # 4条腿
-            base_idx = i * 4
-            # 髋关节噪声
-            joint_poses[:, base_idx] += (torch.rand(num_resets, device=self.device) - 0.5) * 2 * hip_noise
-            # 大腿噪声
-            joint_poses[:, base_idx+1] += (torch.rand(num_resets, device=self.device) - 0.5) * 2 * thigh_noise
-            # 小腿噪声
-            joint_poses[:, base_idx+2] += (torch.rand(num_resets, device=self.device) - 0.5) * 2 * calf_noise
-            # 轮子关节保持不变
+        # 临时关闭噪声来测试基本坐姿
+        add_noise = True  # 改为 True 来启用噪声
+        
+        if add_noise:
+            # 使用环境课程学习进度调整关节噪声
+            progress = getattr(self, 'env_curriculum_factor', 0.0)
+            
+            if progress < 0.3:
+                # 保守噪声
+                hip_noise = 0.1    # ±0.1 rad (±6°)
+                thigh_noise = 0.2  # ±0.2 rad (±11°)  
+                calf_noise = 0.3   # ±0.3 rad (±17°)
+            elif progress < 0.7:
+                # 适中噪声
+                hip_noise = 0.2    # ±0.2 rad (±11°)
+                thigh_noise = 0.3  # ±0.3 rad (±17°)
+                calf_noise = 0.5   # ±0.5 rad (±29°)
+            else:
+                # 大幅噪声
+                hip_noise = 0.3    # ±0.3 rad (±17°)
+                thigh_noise = 0.4  # ±0.4 rad (±23°)
+                calf_noise = 0.6   # ±0.6 rad (±34°)
+            
+            for i in range(4):  # 4条腿
+                base_idx = i * 4
+                # 髋关节噪声
+                joint_poses[:, base_idx] += (torch.rand(num_resets, device=self.device) - 0.5) * 2 * hip_noise
+                # 大腿噪声
+                joint_poses[:, base_idx+1] += (torch.rand(num_resets, device=self.device) - 0.5) * 2 * thigh_noise
+                # 小腿噪声
+                joint_poses[:, base_idx+2] += (torch.rand(num_resets, device=self.device) - 0.5) * 2 * calf_noise
+                # 轮子关节保持不变
         
         # 设置关节位置
         self.dof_pos[env_ids] = joint_poses
@@ -217,17 +273,29 @@ class RecoveryEnv(LeggedRobot):
         return self.obs_buf, self.rew_buf, self.reset_buf, self.extras
 
     def _prepare_reward_function(self):
-        """简化奖励函数准备"""
+        """Recovery专用奖励函数准备"""
         from go1_gym.envs.rewards.recovery_rewards_v2 import RecoveryRewardsV2
         self.reward_container = RecoveryRewardsV2(self)
 
-        # Remove zero scales + multiply non-zero ones by dt  
-        for key in list(self.reward_scales.keys()):
-            scale = self.reward_scales[key]
-            if scale == 0:
-                self.reward_scales.pop(key)
-            else:
-                self.reward_scales[key] *= self.dt
+        # 清除所有基类奖励，只保留Recovery需要的
+        recovery_rewards = {
+            'orientation': self.cfg.reward_scales.orientation if hasattr(self.cfg.reward_scales, 'orientation') else 0,
+            'height': self.cfg.reward_scales.height if hasattr(self.cfg.reward_scales, 'height') else 0,
+            'posture': self.cfg.reward_scales.posture if hasattr(self.cfg.reward_scales, 'posture') else 0,
+            'time_penalty': self.cfg.reward_scales.time_penalty if hasattr(self.cfg.reward_scales, 'time_penalty') else 0,
+            'nonfoot_impact': self.cfg.reward_scales.nonfoot_impact if hasattr(self.cfg.reward_scales, 'nonfoot_impact') else 0,
+            'smoothness': self.cfg.reward_scales.smoothness if hasattr(self.cfg.reward_scales, 'smoothness') else 0,
+            'joint_acc': self.cfg.reward_scales.joint_acc if hasattr(self.cfg.reward_scales, 'joint_acc') else 0,
+            'power': self.cfg.reward_scales.power if hasattr(self.cfg.reward_scales, 'power') else 0,
+            'angvel': self.cfg.reward_scales.angvel if hasattr(self.cfg.reward_scales, 'angvel') else 0,
+            'success_bonus': self.cfg.reward_scales.success_bonus if hasattr(self.cfg.reward_scales, 'success_bonus') else 0,
+        }
+        
+        # 重置reward_scales为Recovery专用
+        self.reward_scales = {}
+        for key, scale in recovery_rewards.items():
+            if scale != 0:
+                self.reward_scales[key] = scale * self.dt
 
         # prepare list of functions
         self.reward_functions = []
@@ -379,15 +447,43 @@ class RecoveryEnv(LeggedRobot):
                     self.episode_sums[name] = torch.zeros(self.num_envs, dtype=torch.float, device=self.device, requires_grad=False)
 
     def _compute_torques(self, actions):
-        """Recovery任务：让轮子自由转动，不锁定位置"""
-        # 调用父类方法，但可能需要调整轮子控制策略
-        torques = super()._compute_torques(actions)
-        
-        # 减小轮子关节的扭矩，让它们更容易转动（避免被"粘住"）
-        wheel_indices = [3, 7, 11, 15]  # FL_foot, FR_foot, RL_foot, RR_foot
-        torques[:, wheel_indices] *= 0.1  # 大幅减小轮子扭矩
-        
-        return torques
+        """Recovery 任务采用定制的扭矩计算（腿：位置式PD + 动作增量；轮：仅阻尼）。
+        与基类不同点：
+        - 直接基于 dof_err = default_dof_pos - dof_pos，将轮子位置误差清零（仅阻尼）。
+        - 支持 action_scale 为标量或向量。
+        - 按 control_type 支持 P/V/T 三种模式。
+        """
+        # 按你的实现：先对动作进行强度缩放（使用 per-dof 的 motor_strengths 更合理）
+        actions = actions
+
+        # 允许 action_scale 为 list/tuple/tensor
+        if isinstance(self.cfg.control.action_scale, (tuple, list)):
+            action_scale = torch.tensor(self.cfg.control.action_scale, device=self.device, dtype=actions.dtype)
+        else:
+            action_scale = self.cfg.control.action_scale
+
+        actions_scaled = actions * action_scale
+
+        # 位置误差：腿跟踪 default_dof_pos，轮子误差清零（只保留阻尼）
+        dof_err = self.default_dof_pos - self.dof_pos
+        if hasattr(self, 'wheel_indices') and self.wheel_indices.numel() > 0:
+            dof_err[:, self.wheel_indices] = 0.0
+
+        control_type = self.cfg.control.control_type
+        if control_type == "P":
+            torques = self.p_gains * (actions_scaled + dof_err) - self.d_gains * self.dof_vel
+        elif control_type == "V":
+            # 速度环：动作当作速度参考，D 项为速度误差，附加一个加速度项（与原实现一致）
+            torques = self.p_gains * (actions_scaled - self.dof_vel) \
+                    - self.d_gains * (self.dof_vel - self.last_dof_vel) / self.sim_params.dt
+        elif control_type == "T":
+            torques = actions_scaled
+        else:
+            raise NameError(f"Unknown controller type: {control_type}")
+
+        # 应用电机强度缩放与力矩限制（保持与基类一致的安全性）
+        torques = torques * self.motor_strengths
+        return torch.clip(torques, -self.torque_limits, self.torque_limits)
 
     def _get_env_origins(self, env_ids, cfg):
         """重写环境原点设置，确保tensor在正确设备上"""

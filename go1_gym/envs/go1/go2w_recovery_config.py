@@ -10,21 +10,21 @@ def config_go2w_recovery(Cnfg: Union[Cfg, Meta]):
     _ = Cnfg.init_state
 
     _.pos = [0.0, 0.0, 0.5]  # x,y,z [m]
-    _.default_joint_angles = {  # = target angles [rad] when action = 0.0
-            'FL_hip_joint': 0.0,   # [rad]
-            'RL_hip_joint': 0.0,   # [rad]
-            'FR_hip_joint': 0.0 ,  # [rad]
-            'RR_hip_joint': 0.0,   # [rad]
+    _.default_joint_angles = {  # = action=0时的稳定角度 (坐姿，避免弹起)
+            'FL_hip_joint': 0.3,   # [rad] 坐姿髋关节角度
+            'RL_hip_joint': 0.3,   # [rad]
+            'FR_hip_joint': -0.3,  # [rad]
+            'RR_hip_joint': -0.3,  # [rad]
 
-            'FL_thigh_joint': 0.67,     # [rad]
-            'RL_thigh_joint': 0.67,   # [rad]
-            'FR_thigh_joint': 0.67,     # [rad]
-            'RR_thigh_joint': 0.67,   # [rad]
+            'FL_thigh_joint': 1.32,    # [rad] 坐姿大腿角度
+            'RL_thigh_joint': 1.32,    # [rad]
+            'FR_thigh_joint': 1.32,    # [rad]
+            'RR_thigh_joint': 1.32,    # [rad]
 
-            'FL_calf_joint': -1.3,   # [rad]
-            'RL_calf_joint': -1.3,    # [rad]
-            'FR_calf_joint': -1.3,  # [rad]
-            'RR_calf_joint': -1.3,    # [rad]
+            'FL_calf_joint': -2.72,   # [rad] 坐姿小腿角度
+            'RL_calf_joint': -2.72,   # [rad]
+            'FR_calf_joint': -2.72,   # [rad]
+            'RR_calf_joint': -2.72,   # [rad]
             
             'FL_foot_joint':0.0,
             'RL_foot_joint':0.0,
