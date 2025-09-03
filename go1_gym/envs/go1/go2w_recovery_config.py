@@ -1,6 +1,6 @@
 print(">>> LOADING go2w_recovery_config.py")
 from typing import Union
-
+import numpy as np
 from params_proto import Meta
 
 from go1_gym.envs.base.legged_robot_config import Cfg
@@ -9,22 +9,22 @@ from go1_gym.envs.base.legged_robot_config import Cfg
 def config_go2w_recovery(Cnfg: Union[Cfg, Meta]):
     _ = Cnfg.init_state
 
-    _.pos = [0.0, 0.0, 0.5]  # x,y,z [m]
+    _.pos = [0.0, 0.0, 0.34]  # x,y,z [m] - 正常站立高度
     _.default_joint_angles = {  # = action=0时的稳定角度 (坐姿，避免弹起)
-            'FL_hip_joint': 0.3,   # [rad] 坐姿髋关节角度
-            'RL_hip_joint': 0.3,   # [rad]
-            'FR_hip_joint': -0.3,  # [rad]
-            'RR_hip_joint': -0.3,  # [rad]
+            'FL_hip_joint': 0.6,   # [rad] 坐姿髋关节角度
+            'RL_hip_joint': 0.6,   # [rad]
+            'FR_hip_joint': -0.6,  # [rad]
+            'RR_hip_joint': -0.6,  # [rad]
 
-            'FL_thigh_joint': 1.32,    # [rad] 坐姿大腿角度
-            'RL_thigh_joint': 1.32,    # [rad]
-            'FR_thigh_joint': 1.32,    # [rad]
-            'RR_thigh_joint': 1.32,    # [rad]
+            'FL_thigh_joint': np.pi / 2,    # [rad] 坐姿大腿角度
+            'RL_thigh_joint': np.pi / 2,    # [rad]
+            'FR_thigh_joint': np.pi / 2,    # [rad]
+            'RR_thigh_joint': np.pi / 2,    # [rad]
 
-            'FL_calf_joint': -2.72,   # [rad] 坐姿小腿角度
-            'RL_calf_joint': -2.72,   # [rad]
-            'FR_calf_joint': -2.72,   # [rad]
-            'RR_calf_joint': -2.72,   # [rad]
+            'FL_calf_joint': -2.6,   # [rad] 坐姿小腿角度
+            'RL_calf_joint': -2.6,   # [rad]
+            'FR_calf_joint': -2.6,   # [rad]
+            'RR_calf_joint': -2.6,   # [rad]
             
             'FL_foot_joint':0.0,
             'RL_foot_joint':0.0,
@@ -36,9 +36,20 @@ def config_go2w_recovery(Cnfg: Union[Cfg, Meta]):
     _.control_type = 'P'
     _.stiffness = {'hip_joint': 50., 'thigh_joint': 50., 'calf_joint': 50., 'foot_joint': 20}
     _.damping   = {'hip_joint': 1, 'thigh_joint': 1, 'calf_joint': 1, 'foot_joint': 0.5}
-    # action scale: target angle = actionScale * action + defaultAngle
     _.action_scale = 0.25
     _.hip_scale_reduction = 0.5
+    # _.stiffness = {'hip_joint': 25., 'thigh_joint': 30., 'calf_joint': 30., 'foot_joint': 15}
+    # _.damping   = {'hip_joint': 2., 'thigh_joint': 2.5, 'calf_joint': 2.5, 'foot_joint': 1.}
+    # action scale: target angle = actionScale * action + defaultAngle
+    # 为 recovery 提供更大的动作幅度以跳出坐姿
+    # 顺序为每条腿 [hip, thigh, calf, foot] × 4
+    # _.action_scale = [
+    #     0.5, 1.5, 1.5, 0,  # thigh/calf能到±1.5，覆盖目标范围
+    #     0.5, 1.5, 1.5, 0,
+    #     0.5, 1.5, 1.5, 0,
+    #     0.5, 1.5, 1.5, 0,
+    # ]
+    # _.hip_scale_reduction = 1.0
     # decimation: Number of control action updates @ sim DT per policy DT
     _.decimation = 4
     _.wheel_speed = 0  # Recovery时不需要轮子转动
@@ -58,7 +69,7 @@ def config_go2w_recovery(Cnfg: Union[Cfg, Meta]):
 
     _ = Cnfg.rewards
     _.soft_dof_pos_limit = 0.9
-    _.base_height_target = 0.42  # Go2w站立高度，比Go1稍高
+    _.base_height_target = 0.36  # Go2w站立高度，考虑轮子后略高于Go1(0.34)
     _.target_roll = 0.0  # 目标roll角度
     _.target_pitch = 0.0  # 目标pitch角度
     _.max_reward = None  # 奖励上限，None表示无限制
@@ -89,6 +100,10 @@ def config_go2w_recovery(Cnfg: Union[Cfg, Meta]):
     _.num_privileged_obs = 2  # 简化的特权观测
     _.num_observations = 86  # Recovery专用观测维度
     _.num_scalar_observations = 86
+    # 放置参数：控制 reset 时机器人与地面的初始间隙与抬升策略
+    _.ground_place_epsilon = 0.01           # 轮底高于地面 epsilon（米）
+    _.ground_place_lift_per_iter = 0.01     # 若检测到非允许接触，每次抬升高度（米）
+    _.ground_place_max_iter = 3             # 抬升迭代最大次数
 
     _ = Cnfg.commands
     _.num_commands = 0  # Recovery任务不需要外部命令
@@ -119,8 +134,13 @@ def config_go2w_recovery(Cnfg: Union[Cfg, Meta]):
     _.motor_offset_range = [0.0, 0.0]
     _.Kp_factor_range = [0.8, 1.3]
     _.Kd_factor_range = [0.5, 1.5]
-    _.gravity_range = [0.0, 0.0]
+    _.gravity_range = [-9.81, -9.81]  # 正常重力
     _.rand_interval = 10
+    
+    # 关闭外部推力扰动（Recovery任务不需要）
+    _.push_robots = False
+    _.push_interval_s = 999999  # 禁用推力
+    _.max_push_vel_xy = 0.0
     
     # 实际的随机化由训练脚本的课程学习控制
 

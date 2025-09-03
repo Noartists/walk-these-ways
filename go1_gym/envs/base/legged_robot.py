@@ -1564,6 +1564,8 @@ class LeggedRobot(BaseTask):
 
         # save body names from the asset
         body_names = self.gym.get_asset_rigid_body_names(self.robot_asset)
+        # 保存以便奖励/调试等模块访问
+        self.body_names = body_names
         self.dof_names = self.gym.get_asset_dof_names(self.robot_asset)
         self.num_bodies = len(body_names)
         self.num_dofs = len(self.dof_names)
@@ -1690,6 +1692,17 @@ class LeggedRobot(BaseTask):
             # 如果配置中没有定义髋关节，创建空的索引
             self.hip_indices = torch.zeros(0, dtype=torch.long, device=self.device, requires_grad=False)
             print("###### No hip joints defined")
+
+        # 识别大腿/小腿关节（按名称包含规则）
+        thigh_names = [s for s in self.dof_names if 'thigh_joint' in s]
+        calf_names  = [s for s in self.dof_names if 'calf_joint'  in s]
+        self.thigh_indices = torch.zeros(len(thigh_names), dtype=torch.long, device=self.device, requires_grad=False)
+        self.calf_indices  = torch.zeros(len(calf_names),  dtype=torch.long, device=self.device, requires_grad=False)
+        for i, n in enumerate(thigh_names):
+            self.thigh_indices[i] = self.gym.find_actor_dof_handle(self.envs[0], self.actor_handles[0], n)
+        for i, n in enumerate(calf_names):
+            self.calf_indices[i]  = self.gym.find_actor_dof_handle(self.envs[0], self.actor_handles[0], n)
+        # 保留索引以便上层使用，不打印调试信息
             
     def render(self, mode="rgb_array"):
         assert mode == "rgb_array"

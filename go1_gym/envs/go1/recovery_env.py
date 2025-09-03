@@ -5,7 +5,9 @@ from isaacgym.torch_utils import quat_from_euler_xyz
 
 from go1_gym.envs.base.legged_robot import LeggedRobot
 from go1_gym.envs.base.legged_robot_config import Cfg
+from go1_gym.envs.go1.go2w_recovery_config import config_go2w_recovery
 
+config_go2w_recovery(Cfg)
 
 class RecoveryEnv(LeggedRobot):
     def __init__(self, sim_device, headless, num_envs=None, prone=False, deploy=False,
@@ -29,6 +31,10 @@ class RecoveryEnv(LeggedRobot):
         # Initialize noise settings for custom observation method
         self.add_noise = cfg.noise.add_noise
         self.noise_scale_vec = self._get_noise_scale_vec(cfg)
+
+        # Debug printing controls (every N steps; 0 to disable)
+        self._dbg_print_every = int(getattr(cfg.env, 'debug_print_every', 0) or 0)
+        self._dbg_step = 0
         
         # 定义站立姿态（目标姿态）用于奖励计算 - 独立于default_dof_pos
         standing_angles = torch.zeros(self.num_dof, device=self.device)
@@ -56,19 +62,6 @@ class RecoveryEnv(LeggedRobot):
         # 扩展为适合所有环境的2维tensor
         self.standing_dof_pos = standing_angles.unsqueeze(0).repeat(self.num_envs, 1)
         
-        # 环境课程学习进度（由训练脚本控制）
-        self.env_curriculum_factor = 0.0
-        
-        # 仅对轮子关节关闭位置控制（只保留阻尼），其余沿用基类PD/执行器逻辑
-        # 依赖基类在 _create_envs 中收集的 self.wheel_indices
-        if hasattr(self, 'wheel_indices') and self.wheel_indices.numel() > 0:
-            # Kp_factors 设为 0 以禁用 P 项，保持 D 阻尼
-            self.Kp_factors[:, self.wheel_indices] = 0.0
-        
-    def set_env_curriculum(self, progress):
-        """设置环境课程学习进度（由训练脚本调用）"""
-        self.env_curriculum_factor = min(1.0, max(0.0, progress))
-        
 
     def reset_idx(self, env_ids):
         """在保留基类重置流程的基础上，叠加 Recovery 的自定义初始化。"""
@@ -87,14 +80,13 @@ class RecoveryEnv(LeggedRobot):
         if self.cfg.domain_rand.randomize_initial_pose:
             self._randomize_initial_pose(env_ids)
 
-        # 3) 设置合理高度与位置（基于 env_origins）
-        self.root_states[env_ids, :3] = self.env_origins[env_ids]
-        self.root_states[env_ids, 2] = 0.15
-        self.root_states[env_ids, 7:13] = 0.0
-        self.dof_vel[env_ids] = 0.0
-
-        # 4) 写回仿真器
-        self._set_randomized_states(env_ids)
+        # 3) 放置在地面（稳健方式）：
+        #    先将 base 的 x,y 放在对应 env 原点上，然后写入一次临时状态、刷新刚体，
+        #    再根据“轮心高度 - 轮半径”的真实几何关系精确调整 base_z，使最矮的轮底略高于地面
+        self.root_states[env_ids, :2] = self.env_origins[env_ids, :2]
+        # 使用配置化参数放置在地面上方
+        eps = getattr(self.cfg.env, 'ground_place_epsilon', 0.01)
+        self._place_base_just_above_ground(env_ids, epsilon=eps)
 
     def _randomize_initial_pose(self, env_ids):
         """设置基本坐姿 - 通过稳定后获取真实高度"""
@@ -112,27 +104,6 @@ class RecoveryEnv(LeggedRobot):
         self.root_states[env_ids, 7:10] = 0  # 线速度清零
         self.root_states[env_ids, 10:13] = 0  # 角速度清零
 
-    def _calculate_sitting_height_from_joints(self, env_ids):
-        """从每个环境的实际关节角度计算对应的基体高度"""
-        # Go2w腿部尺寸（估算）
-        thigh_length = 0.213  # 大腿长度
-        calf_length = 0.213   # 小腿长度  
-        base_to_hip = 0.08    # 躯体中心到髋关节距离
-        
-        # 获取当前关节角度（以FL腿为代表计算高度）
-        thigh_angles = self.dof_pos[env_ids, 1]  # FL_thigh角度
-        calf_angles = self.dof_pos[env_ids, 2]   # FL_calf角度
-        
-        # 计算每个环境的坐姿高度
-        thigh_z = -thigh_length * torch.sin(thigh_angles)
-        calf_relative_angles = thigh_angles + calf_angles
-        calf_z = thigh_z - calf_length * torch.sin(calf_relative_angles)
-        
-        # 基体高度 = 髋关节到基体距离 + 髋关节到地面距离
-        sitting_heights = base_to_hip + torch.abs(calf_z)
-        
-        return sitting_heights
-
     def _randomize_initial_joint_positions(self, env_ids):
         """随机化初始关节位置 - 基于坐姿+课程学习噪声"""
         num_resets = len(env_ids)
@@ -146,54 +117,40 @@ class RecoveryEnv(LeggedRobot):
         
         # 设置坐姿角度 - 按照你指定的角度
         # FL (前左): 0.46, 1.32, -2.72
-        sitting_angles[0] = 0.3   # FL_hip
-        sitting_angles[1] = 1.32   # FL_thigh  
-        sitting_angles[2] = -2.72  # FL_calf
+        sitting_angles[0] = 0.6   # FL_hip
+        sitting_angles[1] = np.pi / 2   # FL_thigh  
+        sitting_angles[2] = -2.6  # FL_calf
         # 轮子保持默认 sitting_angles[3] = 0
         
         # FR (前右): -0.46, 1.32, -2.72  
-        sitting_angles[4] = -0.3  # FR_hip
-        sitting_angles[5] = 1.32   # FR_thigh
-        sitting_angles[6] = -2.72  # FR_calf
+        sitting_angles[4] = -0.6  # FR_hip
+        sitting_angles[5] = np.pi / 2   # FR_thigh
+        sitting_angles[6] = -2.6  # FR_calf
         # 轮子保持默认 sitting_angles[7] = 0
         
         # RL (后左): 0.46, 1.32, -2.72
-        sitting_angles[8] = 0.3   # RL_hip
-        sitting_angles[9] = 1.32   # RL_thigh
-        sitting_angles[10] = -2.72 # RL_calf
+        sitting_angles[8] = 0.6   # RL_hip
+        sitting_angles[9] = np.pi / 2   # RL_thigh
+        sitting_angles[10] = -2.6 # RL_calf
         # 轮子保持默认 sitting_angles[11] = 0
         
         # RR (后右): -0.46, 1.32, -2.72
-        sitting_angles[12] = -0.3 # RR_hip
-        sitting_angles[13] = 1.32  # RR_thigh  
-        sitting_angles[14] = -2.72 # RR_calf
+        sitting_angles[12] = -0.6 # RR_hip
+        sitting_angles[13] = np.pi / 2  # RR_thigh  
+        sitting_angles[14] = -2.6 # RR_calf
         # 轮子保持默认 sitting_angles[15] = 0
         
         # 为每个环境设置基本坐姿（先不加噪声，测试基本姿态）
         joint_poses = sitting_angles.unsqueeze(0).repeat(num_resets, 1)
         
         # 临时关闭噪声来测试基本坐姿
-        add_noise = True  # 改为 True 来启用噪声
+        add_noise = False  # 改为 True 来启用噪声
         
         if add_noise:
-            # 使用环境课程学习进度调整关节噪声
-            progress = getattr(self, 'env_curriculum_factor', 0.0)
-            
-            if progress < 0.3:
-                # 保守噪声
-                hip_noise = 0.1    # ±0.1 rad (±6°)
-                thigh_noise = 0.2  # ±0.2 rad (±11°)  
-                calf_noise = 0.3   # ±0.3 rad (±17°)
-            elif progress < 0.7:
-                # 适中噪声
-                hip_noise = 0.2    # ±0.2 rad (±11°)
-                thigh_noise = 0.3  # ±0.3 rad (±17°)
-                calf_noise = 0.5   # ±0.5 rad (±29°)
-            else:
-                # 大幅噪声
-                hip_noise = 0.3    # ±0.3 rad (±17°)
-                thigh_noise = 0.4  # ±0.4 rad (±23°)
-                calf_noise = 0.6   # ±0.6 rad (±34°)
+            # 固定的适中噪声，不再使用课程学习
+            hip_noise = 0.2      # ±0.2 rad (±11°)
+            thigh_noise = 0.3    # ±0.3 rad (±17°)
+            calf_noise = 0.4     # ±0.4 rad (±23°)
             
             for i in range(4):  # 4条腿
                 base_idx = i * 4
@@ -267,8 +224,68 @@ class RecoveryEnv(LeggedRobot):
             "recovery_success": self.recovery_success.cpu().numpy(),
             "projected_gravity": self.projected_gravity.detach().cpu().numpy(),
             "torques": self.torques.detach().cpu().numpy(),
-            "env_bins": torch.zeros(self.num_envs, dtype=torch.long, device=self.device)  # PPO训练器需要的信息
+            "env_bins": torch.zeros(self.num_envs, dtype=torch.long, device=self.device),  # PPO训练器需要的信息
         })
+        
+        # 简易调试：定期打印 env0 的关节目标与当前位置、误差与终止相关提示
+        if self._dbg_print_every and self._dbg_print_every > 0:
+            self._dbg_step += 1
+            if (self._dbg_step % self._dbg_print_every) == 0:
+                def q95(x: torch.Tensor):
+                    try:
+                        return torch.quantile(x, 0.95)
+                    except Exception:
+                        return torch.max(x)
+
+                env_id = 0
+                with torch.no_grad():
+                    # 计算控制目标（等效PD目标）：default + motor_offsets + action_scale * actions
+                    if isinstance(self.cfg.control.action_scale, (tuple, list)):
+                        _as = torch.tensor(self.cfg.control.action_scale, device=self.device, dtype=self.actions.dtype)
+                    else:
+                        _as = self.cfg.control.action_scale
+                    actions_scaled_dbg = self.actions * _as
+                    pd_target_est = (self.default_dof_pos + self.motor_offsets).clone()
+                    pd_target_est[:, :self.num_actuated_dof] = pd_target_est[:, :self.num_actuated_dof] + actions_scaled_dbg
+                    jp = self.dof_pos[env_id]
+                    jt = pd_target_est[env_id]
+                    st = self.standing_dof_pos[env_id] if hasattr(self, 'standing_dof_pos') else jt
+                    err = jt - jp
+                    err_l2 = float(torch.norm(err).cpu())
+                    err_to_standing_l2 = float(torch.norm(st - jp).cpu()) if st is not None else float('nan')
+                    # 扭矩饱和统计（如有分组索引则分别统计）
+                    lines = []
+                    for name, idx in (("hip", getattr(self, 'hip_indices', None)),
+                                      ("thigh", getattr(self, 'thigh_indices', None)),
+                                      ("calf", getattr(self, 'calf_indices', None))):
+                        if idx is not None and idx.numel() > 0:
+                            ratio = (torch.abs(self.torques[env_id, idx]) / (self.torque_limits[idx] + 1e-6)).reshape(-1)
+                            mean_v = float(torch.clamp(ratio.mean(), 0, 10).cpu())
+                            p95_v  = float(torch.clamp(q95(ratio), 0, 10).cpu())
+                            lines.append(f"{name}: mean={mean_v:.3f}, p95={p95_v:.3f}")
+                    if not lines:
+                        ratio_all = (torch.abs(self.torques[env_id]) / (self.torque_limits + 1e-6)).reshape(-1)
+                        lines.append(f"all: mean={float(torch.clamp(ratio_all.mean(),0,10).cpu()):.3f}, "
+                                     f"p95={float(torch.clamp(q95(ratio_all),0,10).cpu()):.3f}")
+
+                    # 终止相关：是否有终止接触体的接触
+                    term_contact = False
+                    if hasattr(self, 'termination_contact_indices') and self.termination_contact_indices.numel() > 0:
+                        cf = self.contact_forces[env_id, self.termination_contact_indices, :]
+                        term_contact = bool(torch.any(torch.norm(cf, dim=-1) > 1.0).item())
+                    # 时间终止提示
+                    timeout_flag = bool(self.episode_length_buf[env_id] > self.cfg.env.max_episode_length)
+
+                    # 打印前6个关节，避免刷屏
+                    jp6 = ", ".join([f"{v:.3f}" for v in jp[:6].detach().cpu().tolist()])
+                    jt6 = ", ".join([f"{v:.3f}" for v in jt[:6].detach().cpu().tolist()])
+                    st6 = ", ".join([f"{v:.3f}" for v in st[:6].detach().cpu().tolist()]) if st is not None else "N/A"
+                    print(
+                        f"[RECOVERY DBG] step={int(self._dbg_step)} env={env_id} | "
+                        f"pos[:6]=[{jp6}] | ctrl_target[:6]=[{jt6}] | stand_target[:6]=[{st6}] | "
+                        f"err_ctrl_l2={err_l2:.3f} err_stand_l2={err_to_standing_l2:.3f} | "
+                        f"torque_sat: {' | '.join(lines)} | term_contact={term_contact} timeout={timeout_flag}"
+                    )
 
         return self.obs_buf, self.rew_buf, self.reset_buf, self.extras
 
@@ -289,6 +306,8 @@ class RecoveryEnv(LeggedRobot):
             'power': self.cfg.reward_scales.power if hasattr(self.cfg.reward_scales, 'power') else 0,
             'angvel': self.cfg.reward_scales.angvel if hasattr(self.cfg.reward_scales, 'angvel') else 0,
             'success_bonus': self.cfg.reward_scales.success_bonus if hasattr(self.cfg.reward_scales, 'success_bonus') else 0,
+            'wheel_speed_still': self.cfg.reward_scales.wheel_speed_still if hasattr(self.cfg.reward_scales, 'wheel_speed_still') else 0,
+            'wheel_slip': self.cfg.reward_scales.wheel_slip if hasattr(self.cfg.reward_scales, 'wheel_slip') else 0,
         }
         
         # 重置reward_scales为Recovery专用
@@ -348,15 +367,29 @@ class RecoveryEnv(LeggedRobot):
         self.recovery_success = height_ok & roll_ok & pitch_ok & angular_vel_ok & contact_ok
 
     def _check_termination(self):
-        """重写终止检查 - 仅时间限制，无其他约束"""
-        # 论文方式：只有时间限制，没有其他人工约束
-        # 这强迫策略自己找到办法翻正，而不是依赖提前终止
-        
-        # 只有episode时间限制
+        """重写终止检查 - 时间限制 + 关键碰撞终止（带免疫期）"""
+        # 基本时间限制
         self.reset_buf = self.episode_length_buf > self.max_episode_length
         
-        # 移除所有其他终止条件（高度、姿态、碰撞等）
-        # 让智能体必须学会recovery而不是"躺平"等待重置
+        # 更新免疫期倒计时
+        if hasattr(self, 'termination_immunity_steps'):
+            self.termination_immunity_steps = torch.clamp(self.termination_immunity_steps - 1, min=0)
+        
+        # 添加关键碰撞终止 - 防止机器人"作弊"趴下
+        # 但在免疫期内不检查（避免刚reset完就终止）
+        if hasattr(self, 'body_names') and len(self.contact_forces.shape) > 1:
+            for i, body_name in enumerate(self.body_names):
+                name = body_name.lower()
+                if ('base' in name) or ('head' in name):
+                    if i < self.contact_forces.shape[1]:
+                        body_contact = torch.norm(self.contact_forces[:, i, :], dim=-1) > 1.0
+                        
+                        # 只对非免疫期的环境应用碰撞终止
+                        if hasattr(self, 'termination_immunity_steps'):
+                            non_immune = self.termination_immunity_steps == 0
+                            body_contact = body_contact & non_immune
+                        
+                        self.reset_buf |= body_contact
 
     def reset(self):
         """重置环境"""
@@ -425,27 +458,6 @@ class RecoveryEnv(LeggedRobot):
         if self.cfg.rewards.max_reward is not None:
             self.rew_buf = torch.clamp(self.rew_buf, max=self.cfg.rewards.max_reward)
 
-    def update_reward_scales(self, new_scales):
-        """更新指定的奖励权重 - 支持课程学习"""
-        need_rebuild = False
-        for name, scale in new_scales.items():
-            if name in self.reward_scales:
-                # 更新已存在的奖励项
-                self.reward_scales[name] = scale * self.dt
-            else:
-                # 重新添加之前被删除的奖励项（因权重为0被删除）
-                if hasattr(self.reward_container, '_reward_' + name):
-                    self.reward_scales[name] = scale * self.dt
-                    need_rebuild = True
-        
-        # 如果添加了新的奖励项，需要重建函数列表和统计字典
-        if need_rebuild:
-            for name, scale in new_scales.items():
-                if name not in self.reward_names and hasattr(self.reward_container, '_reward_' + name):
-                    self.reward_functions.append(getattr(self.reward_container, '_reward_' + name))
-                    self.reward_names.append(name)
-                    self.episode_sums[name] = torch.zeros(self.num_envs, dtype=torch.float, device=self.device, requires_grad=False)
-
     def _compute_torques(self, actions):
         """Recovery 任务采用定制的扭矩计算（腿：位置式PD + 动作增量；轮：仅阻尼）。
         与基类不同点：
@@ -463,19 +475,24 @@ class RecoveryEnv(LeggedRobot):
             action_scale = self.cfg.control.action_scale
 
         actions_scaled = actions * action_scale
-
-        # 位置误差：腿跟踪 default_dof_pos，轮子误差清零（只保留阻尼）
         dof_err = self.default_dof_pos - self.dof_pos
+        
+        # 轮子不跟踪位置，只保留阻尼
         if hasattr(self, 'wheel_indices') and self.wheel_indices.numel() > 0:
             dof_err[:, self.wheel_indices] = 0.0
-
+        
         control_type = self.cfg.control.control_type
         if control_type == "P":
-            torques = self.p_gains * (actions_scaled + dof_err) - self.d_gains * self.dof_vel
+            # 标准的强化学习控制：基准回复力 + 动作偏移
+            p_gain = self.p_gains * self.Kp_factors
+            d_gain = self.d_gains * self.Kd_factors
+            pos_err = dof_err + self.motor_offsets  # 位置误差 + 电机偏置
+            torques = p_gain * (actions_scaled + pos_err) - d_gain * self.dof_vel
         elif control_type == "V":
-            # 速度环：动作当作速度参考，D 项为速度误差，附加一个加速度项（与原实现一致）
-            torques = self.p_gains * (actions_scaled - self.dof_vel) \
-                    - self.d_gains * (self.dof_vel - self.last_dof_vel) / self.sim_params.dt
+            p_gain = self.p_gains * self.Kp_factors
+            d_gain = self.d_gains * self.Kd_factors
+            torques = p_gain * (actions_scaled - self.dof_vel) \
+                    - d_gain * (self.dof_vel - self.last_dof_vel) / self.sim_params.dt
         elif control_type == "T":
             torques = actions_scaled
         else:
@@ -484,6 +501,98 @@ class RecoveryEnv(LeggedRobot):
         # 应用电机强度缩放与力矩限制（保持与基类一致的安全性）
         torques = torques * self.motor_strengths
         return torch.clip(torques, -self.torque_limits, self.torque_limits)
+    def _place_base_just_above_ground(self, env_ids, epsilon=0.01):
+        """通过实际刚体状态放置：
+        1) 暂定 base_z 较高，写入根与关节状态
+        2) 刷新刚体状态，读取各轮子刚体中心 z
+        3) 计算轮底 z = 轮心 z - 轮半径，取最小值，调整 base_z 使其为 epsilon
+        4) 清零速度并最终写回
+        """
+        if len(env_ids) == 0:
+            return
+
+        # 懒初始化：只使用名称以 "_foot" 结尾的刚体作为“轮子”
+        if not hasattr(self, "_true_wheel_indices"):
+            wheel_idx = []
+            for i, name in enumerate(self.body_names):
+                if name.endswith("_foot"):
+                    wheel_idx.append(i)
+            if len(wheel_idx) == 0:
+                # 兜底：退回到 feet_indices（可能包含 foot_motor），也能工作
+                wheel_idx = self.feet_indices.tolist()
+            self._true_wheel_indices = torch.tensor(wheel_idx, device=self.device, dtype=torch.long)
+
+        # 1) 给定一个临时较高的 base_z
+        tmp_height = 0.25
+        self.root_states[env_ids, 2] = tmp_height
+        # 速度先清零，避免刷新时的动量影响
+        self.root_states[env_ids, 7:13] = 0.0
+        self.dof_vel[env_ids] = 0.0
+
+       # 写入一次状态到仿真器
+        self._set_randomized_states(env_ids)
+        # 刷新传感器缓存（获取刚体状态）
+        self.gym.refresh_rigid_body_state_tensor(self.sim)
+        self.gym.refresh_actor_root_state_tensor(self.sim)
+        self.wheel_radius = 0.05
+        # 2) 读取各轮子中心的 z（世界坐标）
+        rb = self.rigid_body_state.view(self.num_envs, self.num_bodies, 13)
+        wheel_center_z = rb[env_ids][:, self._true_wheel_indices, 2]  # shape: [N, n_wheels]
+           # 3) 轮底 z = 轮心 z - 半径；希望最小轮底为 epsilon
+        wheel_bottom_min, _ = torch.min(wheel_center_z - self.wheel_radius, dim=1)  # [N]
+        # 当前 base_z = tmp_height，需要增加的量：delta = epsilon - min_bottom
+        delta = (epsilon - wheel_bottom_min).clamp_min(0.0)
+        # 更新 base_z
+        self.root_states[env_ids, 2] = tmp_height + delta
+
+        # 4) 最终清零速度并写回
+        # 4) 基于实际接触再微调：若非脚部发生接触，则继续抬高一点避免“卡地”
+        #    允许接触的刚体：*_foot 与 foot_motor
+        allow_idx = []
+        if not hasattr(self, "_allowed_contact_indices"):
+            for i, name in enumerate(self.body_names):
+                lname = name.lower()
+                if lname.endswith("_foot") or ("foot_motor" in lname):
+                    allow_idx.append(i)
+            self._allowed_contact_indices = torch.tensor(allow_idx, device=self.device, dtype=torch.long)
+        # 尝试若干次抬升，直到非允许接触消除或达到迭代上限
+        max_iter = 3
+        lift_per_iter = 0.01
+        for _ in range(max_iter):
+            # 清零速度并写回
+            self.root_states[env_ids, 7:13] = 0.0
+            self.dof_vel[env_ids] = 0.0
+            self._set_randomized_states(env_ids)
+
+            # 刷新并检查接触
+            self.gym.refresh_net_contact_force_tensor(self.sim)
+            self.gym.refresh_rigid_body_state_tensor(self.sim)
+            cf = self.contact_forces  # [num_envs, num_bodies, 3]
+            # 接触阈值
+            thr = 1.0
+            # 标记非允许刚体的接触
+            all_ids = torch.arange(self.num_bodies, device=self.device)
+            if len(self._allowed_contact_indices) > 0:
+                disallow = torch.ones(self.num_bodies, device=self.device, dtype=torch.bool)
+                disallow[self._allowed_contact_indices] = False
+                disallow_idx = all_ids[disallow]
+            else:
+                disallow_idx = all_ids
+
+            # 计算每个 env 是否存在非允许接触
+            if disallow_idx.numel() > 0:
+                bad_contact = (torch.norm(cf[:, disallow_idx, :], dim=-1) > thr).any(dim=1)
+            else:
+                bad_contact = torch.zeros(self.num_envs, device=self.device, dtype=torch.bool)
+
+            # 仅抬升有问题的那些 env
+            to_lift = env_ids[bad_contact[env_ids]]
+            if to_lift.numel() == 0:
+                break
+            self.root_states[to_lift, 2] += lift_per_iter
+
+        # 最后一次写回，确保速度为零
+            self.root_states[env_ids, 7:13] = 0.0
 
     def _get_env_origins(self, env_ids, cfg):
         """重写环境原点设置，确保tensor在正确设备上"""

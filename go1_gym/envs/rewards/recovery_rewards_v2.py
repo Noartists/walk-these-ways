@@ -127,6 +127,49 @@ class RecoveryRewardsV2:
         success_mask = self.get_success_mask()
         return success_mask.float()
 
+    # ---------- 轮子相关奖励（鼓励停轮、减少滑移） ----------
+    def _reward_wheel_speed_still(self):
+        """在轮子接触地面时，鼓励轮关节角速度接近 0（仅在接触帧计分）"""
+        if not hasattr(self.env, 'wheel_indices') or self.env.wheel_indices.numel() == 0:
+            return torch.ones(self.env.num_envs, device=self.env.device)
+
+        # 轮子角速度 [N, 4]
+        wheel_vel = self.env.dof_vel[:, self.env.wheel_indices]
+
+        # 接触门控 [N, 4]
+        cf = self.env.contact_forces[:, self.env.feet_indices, 2]
+        contact_mask = (cf > 1.0).float()
+
+        # 仅在接触时度量角速度，避免空中也被惩罚
+        denom = torch.clamp(contact_mask.sum(dim=1, keepdim=True), min=1.0)
+        vel2_contact_mean = (contact_mask * (wheel_vel ** 2)).sum(dim=1, keepdim=True) / denom
+
+        alpha = 1.0  # 可调：0.5~2
+        r = torch.exp(-alpha * vel2_contact_mean.squeeze(-1))
+        return r
+
+    def _reward_wheel_slip(self):
+        """在轮子接触地面时，惩罚轮子切向线速度（更贴近打滑本质）"""
+        if not hasattr(self.env, 'feet_indices') or self.env.feet_indices.numel() == 0:
+            return torch.ones(self.env.num_envs, device=self.env.device)
+
+        # 轮子刚体线速度 [N, 4, 3]
+        rb = self.env.rigid_body_state.view(self.env.num_envs, self.env.num_bodies, 13)
+        v = rb[:, self.env.feet_indices, 7:10]
+        # 取水平切向速度范数（x,y）
+        v_tan = torch.norm(v[:, :, :2], dim=-1)
+
+        # 接触门控 [N, 4]
+        cf = self.env.contact_forces[:, self.env.feet_indices, 2]
+        contact_mask = (cf > 1.0).float()
+
+        denom = torch.clamp(contact_mask.sum(dim=1, keepdim=True), min=1.0)
+        v2_contact_mean = (contact_mask * (v_tan ** 2)).sum(dim=1, keepdim=True) / denom
+
+        beta = 3.0  # 可调：2~5
+        r = torch.exp(-beta * v2_contact_mean.squeeze(-1))
+        return r
+
     # ============ 辅助函数 ============
     
     def get_success_mask(self):
