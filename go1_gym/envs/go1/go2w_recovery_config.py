@@ -61,7 +61,8 @@ def config_go2w_recovery(Cnfg: Union[Cfg, Meta]):
     _.wheel_name = ["foot"]
     _.hip_names = ["FL_hip_joint", "FR_hip_joint", "RL_hip_joint", "RR_hip_joint"]
     _.penalize_contacts_on = ["thigh", "calf"]
-    _.terminate_after_contacts_on = ["base", "Head"]
+    # Recovery 任务早期探索：避免因 base/Head 触地被硬终止，改为只按时长重置
+    _.terminate_after_contacts_on = []
     _.self_collisions = 1  # 1 to disable, 0 to enable...bitwise filter
     _.flip_visual_attachments = True
     _.fix_base_link = False

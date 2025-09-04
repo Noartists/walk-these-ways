@@ -35,6 +35,7 @@ class RecoveryEnv(LeggedRobot):
         # Debug printing controls (every N steps; 0 to disable)
         self._dbg_print_every = int(getattr(cfg.env, 'debug_print_every', 0) or 0)
         self._dbg_step = 0
+        self._dbg_once_printed = False
         
         # 定义站立姿态（目标姿态）用于奖励计算 - 独立于default_dof_pos
         standing_angles = torch.zeros(self.num_dof, device=self.device)
@@ -287,6 +288,250 @@ class RecoveryEnv(LeggedRobot):
                         f"torque_sat: {' | '.join(lines)} | term_contact={term_contact} timeout={timeout_flag}"
                     )
 
+                    # ---------------- Additional diagnostics ----------------
+                    # Group indices (may be empty)
+                    hips = getattr(self, 'hip_indices', torch.zeros(0, dtype=torch.long, device=self.device))
+                    thighs = getattr(self, 'thigh_indices', torch.zeros(0, dtype=torch.long, device=self.device))
+                    calves = getattr(self, 'calf_indices', torch.zeros(0, dtype=torch.long, device=self.device))
+                    wheels = getattr(self, 'wheel_indices', torch.zeros(0, dtype=torch.long, device=self.device))
+
+                    def l2_over(idx: torch.Tensor, a: torch.Tensor):
+                        if idx is None or idx.numel() == 0:
+                            return float('nan')
+                        return float(torch.norm(a[idx]).cpu())
+
+                    # 1) Error split by groups
+                    e_ctrl = (jt - jp)
+                    e_stand = (st - jp)
+                    err_ctrl_leg_l2 = l2_over(torch.cat([hips, thighs, calves]) if hips.numel()+thighs.numel()+calves.numel()>0 else wheels, e_ctrl)
+                    err_stand_leg_l2 = l2_over(torch.cat([hips, thighs, calves]) if hips.numel()+thighs.numel()+calves.numel()>0 else wheels, e_stand)
+                    err_ctrl_hip_l2 = l2_over(hips, e_ctrl)
+                    err_ctrl_thigh_l2 = l2_over(thighs, e_ctrl)
+                    err_ctrl_calf_l2 = l2_over(calves, e_ctrl)
+                    err_ctrl_wheel_l2 = l2_over(wheels, e_ctrl)
+
+                    print(
+                        f"[RECOVERY DBG] err_split | ctrl_leg_L2={err_ctrl_leg_l2:.3f} stand_leg_L2={err_stand_leg_l2:.3f} | "
+                        f"ctrl_hip_L2={err_ctrl_hip_l2:.3f} ctrl_thigh_L2={err_ctrl_thigh_l2:.3f} ctrl_calf_L2={err_ctrl_calf_l2:.3f} ctrl_wheel_L2={err_ctrl_wheel_l2:.3f}"
+                    )
+
+                    # 2) Reference violation Top-K
+                    lower = self.dof_pos_limits[:, 0]
+                    upper = self.dof_pos_limits[:, 1]
+                    under = torch.clamp(lower - jt, min=0.0)
+                    over = torch.clamp(jt - upper, min=0.0)
+                    viol = torch.maximum(under, over)
+                    if torch.any(viol > 0):
+                        vals, idxs = torch.topk(viol, k=min(3, viol.numel()))
+                        names = [self.dof_names[i] if hasattr(self, 'dof_names') else str(int(i)) for i in idxs.cpu().tolist()]
+                        pairs = ", ".join([f"{n}:{float(v):.3f}" for n, v in zip(names, vals.cpu().tolist())])
+                        print(f"[RECOVERY DBG] ref_violation_topk | {pairs}")
+
+                    # 3) Residual reachability: |standing - default| vs clip*scale
+                    # action_scale per actuated dof
+                    if isinstance(self.cfg.control.action_scale, (tuple, list)):
+                        scale_vec = torch.tensor(self.cfg.control.action_scale, device=self.device, dtype=jp.dtype)
+                    else:
+                        scale_vec = torch.ones(self.num_actuated_dof, device=self.device, dtype=jp.dtype) * float(self.cfg.control.action_scale)
+                    clip = float(self.cfg.normalization.clip_actions)
+                    res_range = torch.ones(self.num_actuated_dof, device=self.device, dtype=jp.dtype) * clip
+                    res_range = res_range * scale_vec
+                    res_needed = (st - self.default_dof_pos[env_id])[:self.num_actuated_dof].abs()
+                    ratio = torch.where(res_range > 1e-6, res_needed / res_range, torch.zeros_like(res_needed))
+                    def grp_stats(idx):
+                        if idx is None or idx.numel() == 0:
+                            return (float('nan'), float('nan'))
+                        # Map to actuated space indices if group index includes wheels beyond num_actuated_dof
+                        idx_a = idx[idx < self.num_actuated_dof]
+                        if idx_a.numel() == 0:
+                            return (float('nan'), float('nan'))
+                        r = ratio[idx_a]
+                        return (float(r.mean().cpu()), float(q95(r).cpu()))
+                    hip_m, hip_p = grp_stats(hips)
+                    thigh_m, thigh_p = grp_stats(thighs)
+                    calf_m, calf_p = grp_stats(calves)
+                    print(
+                        f"[RECOVERY DBG] reachability | |res|/range hip(mean,p95)=({hip_m:.2f},{hip_p:.2f}) "
+                        f"thigh=({thigh_m:.2f},{thigh_p:.2f}) calf=({calf_m:.2f},{calf_p:.2f}) clip={clip:.2f}"
+                    )
+
+                    # 4) Action magnitude and clipping rate
+                    a = self.actions[env_id]
+                    def grp_mag(idx):
+                        if idx is None or idx.numel() == 0:
+                            return (float('nan'), float('nan'), float('nan'))
+                        av = a[idx].abs()
+                        at_clip = float((av >= (0.98 * clip)).float().mean().cpu())
+                        return (float(av.mean().cpu()), float(q95(av).cpu()), at_clip)
+                    h_m, h_p, h_c = grp_mag(hips)
+                    t_m, t_p, t_c = grp_mag(thighs)
+                    c_m, c_p, c_c = grp_mag(calves)
+                    w_m, w_p, w_c = grp_mag(wheels)
+                    print(
+                        f"[RECOVERY DBG] action | hip(mean,p95,clip%)=({h_m:.2f},{h_p:.2f},{h_c:.2f}) "
+                        f"thigh=({t_m:.2f},{t_p:.2f},{t_c:.2f}) calf=({c_m:.2f},{c_p:.2f},{c_c:.2f}) wheel=({w_m:.2f},{w_p:.2f},{w_c:.2f})"
+                    )
+
+                    # 5) Wheel linear vs wrapped error (display only)
+                    if wheels is not None and wheels.numel() > 0:
+                        d_lin = (jp - st)[wheels]
+                        # wrap to [-pi, pi]
+                        d_wrap = torch.remainder(d_lin + np.pi, 2*np.pi) - np.pi
+                        lin_l2 = float(torch.norm(d_lin).cpu())
+                        wrap_l2 = float(torch.norm(d_wrap).cpu())
+                        print(f"[RECOVERY DBG] wheel_err | lin_L2={lin_l2:.3f} wrap_L2={wrap_l2:.3f}")
+
+                    # 6) Contacts summary (feet only)
+                    cf = self.contact_forces[env_id, self.feet_indices, 2]
+                    contact_mask = (cf > 1.0)
+                    num_contacts = int(contact_mask.sum().item())
+                    mean_cf_contact = float(cf[contact_mask].mean().cpu()) if num_contacts > 0 else 0.0
+                    print(f"[RECOVERY DBG] contacts | num={num_contacts} mean_cf_contact={mean_cf_contact:.2f}")
+
+                    # 6.1) Detail which termination bodies are contacting (with force)
+                    if hasattr(self, 'termination_contact_indices') and self.termination_contact_indices.numel() > 0:
+                        cf_term = self.contact_forces[env_id, self.termination_contact_indices, :]
+                        cf_term_n = torch.norm(cf_term, dim=-1)
+                        mask = cf_term_n > 1.0
+                        if torch.any(mask):
+                            idxs = self.termination_contact_indices[mask]
+                            forces = cf_term_n[mask]
+                            names = [self.body_names[int(i)] if hasattr(self, 'body_names') else str(int(i)) for i in idxs.cpu().tolist()]
+                            pairs = ", ".join([f"{n}:{float(f):.1f}N" for n, f in zip(names, forces.cpu().tolist())])
+                            print(f"[RECOVERY DBG] term_contacts | {pairs}")
+
+                    # 7) PD gains and torque limits (per-group min/max)
+                    def grp_minmax(x, idx):
+                        if idx is None or idx.numel() == 0:
+                            return (float('nan'), float('nan'))
+                        xv = x[idx]
+                        return (float(xv.min().cpu()), float(xv.max().cpu()))
+                    p_minmax = {
+                        'hip': grp_minmax(self.p_gains, hips),
+                        'thigh': grp_minmax(self.p_gains, thighs),
+                        'calf': grp_minmax(self.p_gains, calves)
+                    }
+                    d_minmax = {
+                        'hip': grp_minmax(self.d_gains, hips),
+                        'thigh': grp_minmax(self.d_gains, thighs),
+                        'calf': grp_minmax(self.d_gains, calves)
+                    }
+                    tl_min, tl_p95 = float(self.torque_limits.min().cpu()), float(q95(self.torque_limits).cpu())
+                    print(
+                        f"[RECOVERY DBG] PD | Kp(min,max) hip={p_minmax['hip']} thigh={p_minmax['thigh']} calf={p_minmax['calf']} "
+                        f"| Kd(min,max) hip={d_minmax['hip']} thigh={d_minmax['thigh']} calf={d_minmax['calf']} | torque_limit(min,p95)=({tl_min:.2f},{tl_p95:.2f})"
+                    )
+
+                    # 9) Base metrics: height/uprightness/vel norms
+                    base_h = float(self.base_pos[env_id, 2].cpu())
+                    h_tgt = float(getattr(self.cfg.rewards, 'base_height_target', 0.0))
+                    pgz = float(-self.projected_gravity[env_id, 2].cpu())  # 1.0 is upright
+                    ang_vel_n = float(torch.norm(self.base_ang_vel[env_id]).cpu())
+                    lin_vel_n = float(torch.norm(self.base_lin_vel[env_id]).cpu())
+                    print(f"[RECOVERY DBG] base | h={base_h:.3f} (tgt={h_tgt:.3f}) pgz={pgz:.3f} | |w|={ang_vel_n:.3f} |v|={lin_vel_n:.3f}")
+
+                    # 9.1) Success condition components (env 0)
+                    try:
+                        height_tolerance = 0.05
+                        orientation_tolerance = 0.2
+                        height_ok = abs(base_h - h_tgt) < height_tolerance
+                        roll_ok = abs(self.projected_gravity[env_id, 0].item()) < orientation_tolerance
+                        pitch_ok = abs(self.projected_gravity[env_id, 1].item()) < orientation_tolerance
+                        ang_ok = (torch.sum(self.base_ang_vel[env_id]**2).item() < 0.5)
+                        contact_ok = (num_contacts >= 3)
+                        print(f"[RECOVERY DBG] success_bits | h={height_ok} roll={roll_ok} pitch={pitch_ok} ang={ang_ok} contact={contact_ok}")
+                    except Exception:
+                        pass
+
+                    # 9.2) Wheel slip / wheel angular velocity (contact-masked)
+                    try:
+                        if wheels is not None and wheels.numel() > 0:
+                            rb = self.rigid_body_state.view(self.num_envs, self.num_bodies, 13)
+                            v = rb[env_id, self.feet_indices, 7:10]
+                            v_tan = torch.norm(v[:, :2], dim=-1)
+                            cf_env = self.contact_forces[env_id, self.feet_indices, 2]
+                            mask = (cf_env > 1.0)
+                            v_tan_mean = float((v_tan[mask].mean().cpu()) if torch.any(mask) else torch.tensor(0.0))
+                            w_ang = self.dof_vel[env_id, wheels].abs()
+                            w_ang_mean = float((w_ang[mask].mean().cpu()) if torch.any(mask) else torch.tensor(0.0))
+                            print(f"[RECOVERY DBG] wheel_dyn | v_tan_mean={v_tan_mean:.3f} w_ang_mean={w_ang_mean:.3f}")
+                    except Exception:
+                        pass
+
+                    # 9.3) Action alignment with standing direction (cosine similarity)
+                    try:
+                        stand_dir = (st - self.default_dof_pos[env_id])[:self.num_actuated_dof]
+                        act_res = actions_scaled_dbg[env_id, :self.num_actuated_dof]
+                        def cos_sim(u, v):
+                            un = torch.norm(u); vn = torch.norm(v)
+                            if un < 1e-8 or vn < 1e-8:
+                                return float('nan')
+                            return float((u @ v / (un*vn)).cpu())
+                        cs_all = cos_sim(stand_dir, act_res)
+                        cs_hip = cos_sim(stand_dir[hips[hips < self.num_actuated_dof]], act_res[hips[hips < self.num_actuated_dof]]) if hips.numel()>0 else float('nan')
+                        cs_thi = cos_sim(stand_dir[thighs[thighs < self.num_actuated_dof]], act_res[thighs[thighs < self.num_actuated_dof]]) if thighs.numel()>0 else float('nan')
+                        cs_calf = cos_sim(stand_dir[calves[calves < self.num_actuated_dof]], act_res[calves[calves < self.num_actuated_dof]]) if calves.numel()>0 else float('nan')
+                        print(f"[RECOVERY DBG] action_align | cos(all)={cs_all:.2f} hip={cs_hip:.2f} thigh={cs_thi:.2f} calf={cs_calf:.2f}")
+
+                        # Per-leg calf alignment diagnostics (FL, FR, RL, RR)
+                        if hasattr(self, 'dof_names') and calves is not None and calves.numel() >= 4:
+                            # find calf indices by name to ensure correct leg ordering
+                            name_to_idx = {self.dof_names[i]: i for i in range(len(self.dof_names))}
+                            leg_labels = ["FL", "FR", "RL", "RR"]
+                            desired_names = [f"{leg}_calf_joint" for leg in leg_labels]
+                            per_leg = []
+                            for lbl, nm in zip(leg_labels, desired_names):
+                                idx = name_to_idx.get(nm, None)
+                                if idx is None or idx >= self.num_actuated_dof:
+                                    per_leg.append((lbl, None))
+                                else:
+                                    per_leg.append((lbl, idx))
+                            parts = []
+                            for lbl, idx in per_leg:
+                                if idx is None:
+                                    parts.append(f"{lbl}:N/A")
+                                else:
+                                    sd = float(stand_dir[idx].cpu())
+                                    ar = float(act_res[idx].cpu())
+                                    ps = (sd * ar)
+                                    s_sd = "+" if sd >= 0 else "-"
+                                    s_ar = "+" if ar >= 0 else "-"
+                                    s_ps = "+" if ps >= 0 else "-"
+                                    jp_i = float(jp[idx].cpu())
+                                    jt_i = float(jt[idx].cpu())
+                                    parts.append(f"{lbl}:sd={s_sd}{abs(sd):.2f}, act={s_ar}{abs(ar):.2f}, prod={s_ps}, pos={jp_i:.2f}, tgt={jt_i:.2f}")
+                            print("[RECOVERY DBG] calf_align | " + " | ".join(parts))
+                    except Exception:
+                        pass
+
+                    # 10) Reward breakdown (scaled contributions for env 0)
+                    try:
+                        comps = {}
+                        for name, func in zip(self.reward_names, self.reward_functions):
+                            with torch.no_grad():
+                                val = float((func()[env_id] * self.reward_scales[name]).cpu())
+                            comps[name] = val
+                        # print a compact line
+                        parts = []
+                        for k in sorted(comps.keys()):
+                            parts.append(f"{k}={comps[k]:.3f}")
+                        print("[RECOVERY DBG] reward | " + ", ".join(parts))
+                    except Exception:
+                        pass
+
+                    # 8) One-time baseline (default vs standing vs URDF limits)
+                    if not self._dbg_once_printed:
+                        def6 = ", ".join([f"{v:.3f}" for v in self.default_dof_pos[env_id, :6].detach().cpu().tolist()])
+                        low6 = ", ".join([f"{v:.3f}" for v in lower[:6].detach().cpu().tolist()])
+                        up6 = ", ".join([f"{v:.3f}" for v in upper[:6].detach().cpu().tolist()])
+                        # residual needed and range (first 6 actuated dofs, if available)
+                        rn6 = ", ".join([f"{v:.3f}" for v in res_needed[:min(6, res_needed.shape[0])].detach().cpu().tolist()])
+                        rr6 = ", ".join([f"{v:.3f}" for v in res_range[:min(6, res_range.shape[0])].detach().cpu().tolist()])
+                        print(
+                            f"[RECOVERY DBG] baseline | default[:6]=[{def6}] standing[:6]=[{st6}] URDF_low[:6]=[{low6}] URDF_up[:6]=[{up6}] | res_needed[:6]=[{rn6}] res_range[:6]=[{rr6}]"
+                        )
+                        self._dbg_once_printed = True
+
         return self.obs_buf, self.rew_buf, self.reset_buf, self.extras
 
     def _prepare_reward_function(self):
@@ -299,6 +544,7 @@ class RecoveryEnv(LeggedRobot):
             'orientation': self.cfg.reward_scales.orientation if hasattr(self.cfg.reward_scales, 'orientation') else 0,
             'height': self.cfg.reward_scales.height if hasattr(self.cfg.reward_scales, 'height') else 0,
             'posture': self.cfg.reward_scales.posture if hasattr(self.cfg.reward_scales, 'posture') else 0,
+            'multi_contact': self.cfg.reward_scales.multi_contact if hasattr(self.cfg.reward_scales, 'multi_contact') else 0,
             'time_penalty': self.cfg.reward_scales.time_penalty if hasattr(self.cfg.reward_scales, 'time_penalty') else 0,
             'nonfoot_impact': self.cfg.reward_scales.nonfoot_impact if hasattr(self.cfg.reward_scales, 'nonfoot_impact') else 0,
             'smoothness': self.cfg.reward_scales.smoothness if hasattr(self.cfg.reward_scales, 'smoothness') else 0,
@@ -367,29 +613,10 @@ class RecoveryEnv(LeggedRobot):
         self.recovery_success = height_ok & roll_ok & pitch_ok & angular_vel_ok & contact_ok
 
     def _check_termination(self):
-        """重写终止检查 - 时间限制 + 关键碰撞终止（带免疫期）"""
-        # 基本时间限制
-        self.reset_buf = self.episode_length_buf > self.max_episode_length
-        
-        # 更新免疫期倒计时
-        if hasattr(self, 'termination_immunity_steps'):
-            self.termination_immunity_steps = torch.clamp(self.termination_immunity_steps - 1, min=0)
-        
-        # 添加关键碰撞终止 - 防止机器人"作弊"趴下
-        # 但在免疫期内不检查（避免刚reset完就终止）
-        if hasattr(self, 'body_names') and len(self.contact_forces.shape) > 1:
-            for i, body_name in enumerate(self.body_names):
-                name = body_name.lower()
-                if ('base' in name) or ('head' in name):
-                    if i < self.contact_forces.shape[1]:
-                        body_contact = torch.norm(self.contact_forces[:, i, :], dim=-1) > 1.0
-                        
-                        # 只对非免疫期的环境应用碰撞终止
-                        if hasattr(self, 'termination_immunity_steps'):
-                            non_immune = self.termination_immunity_steps == 0
-                            body_contact = body_contact & non_immune
-                        
-                        self.reset_buf |= body_contact
+        """仅按时长终止（Recovery 任务）"""
+        # 仅根据最大步长（episode length）设置超时终止
+        self.time_out_buf = self.episode_length_buf > self.cfg.env.max_episode_length
+        self.reset_buf = self.time_out_buf
 
     def reset(self):
         """重置环境"""

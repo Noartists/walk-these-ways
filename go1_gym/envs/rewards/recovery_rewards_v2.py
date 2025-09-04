@@ -64,15 +64,30 @@ class RecoveryRewardsV2:
         return torch.exp(-height_diff)
 
     def _reward_posture(self):
-        """姿态奖励 - 鼓励接近目标关节角度（站立姿态）"""
-        # 使用站立姿态作为目标，不是默认坐姿
-        if hasattr(self.env, 'standing_dof_pos'):
-            target_pos = self.env.standing_dof_pos
+        """姿态奖励（腿部关节）- 鼓励髋/大腿/小腿接近站立姿态
+
+        说明：轮关节在控制层为阻尼控制，不跟踪位置；将其排除出姿态距离，避免不可控轮姿态误差稀释梯度。
+        """
+        # 目标姿态：优先使用 standing_dof_pos
+        target_pos = self.env.standing_dof_pos
+
+        # 仅使用前 num_actuated_dof（策略作用的通道）
+        cur = self.env.dof_pos[:, :self.env.num_actuated_dof]
+        tgt = target_pos[:, :self.env.num_actuated_dof]
+
+        # 排除轮关节索引（若存在）
+        if hasattr(self.env, 'wheel_indices') and self.env.wheel_indices is not None and self.env.wheel_indices.numel() > 0:
+            mask = torch.ones(self.env.num_actuated_dof, dtype=torch.bool, device=self.env.device)
+            wheel_idx = self.env.wheel_indices
+            # 只屏蔽处于前 num_actuated_dof 范围内的轮关节
+            wheel_idx = wheel_idx[wheel_idx < self.env.num_actuated_dof]
+            if wheel_idx.numel() > 0:
+                mask[wheel_idx] = False
+            diff_leg = (cur - tgt)[:, mask]
         else:
-            target_pos = self.env.default_dof_pos  # fallback
-        diff = self.env.dof_pos[:, :self.env.num_actuated_dof] - target_pos[:, :self.env.num_actuated_dof]
-        d = torch.norm(diff, dim=-1)
-        # 返回exp(-d)作为原始度量，权重在训练中设置
+            diff_leg = (cur - tgt)
+
+        d = torch.norm(diff_leg, dim=-1)
         return torch.exp(-d)
 
     def _reward_time_penalty(self):
@@ -107,7 +122,19 @@ class RecoveryRewardsV2:
         """关节加速度惩罚 - 通过课程学习权重控制"""
         if hasattr(self.env, 'last_dof_vel'):
             joint_acc = (self.env.dof_vel - self.env.last_dof_vel) / self.env.dt
-            acc_penalty = torch.mean(joint_acc ** 2, dim=-1)  # 使用mean而不是sum，避免过大
+
+            # 仅对腿部关节计算（排除轮关节），并限制在可控 DOF 范围内
+            acc_use = joint_acc[:, :self.env.num_actuated_dof]
+            if hasattr(self.env, 'wheel_indices') and self.env.wheel_indices is not None and self.env.wheel_indices.numel() > 0:
+                mask = torch.ones(self.env.num_actuated_dof, dtype=torch.bool, device=self.env.device)
+                wheel_idx = self.env.wheel_indices
+                wheel_idx = wheel_idx[wheel_idx < self.env.num_actuated_dof]
+                if wheel_idx.numel() > 0:
+                    mask[wheel_idx] = False
+                acc_use = acc_use[:, mask]
+
+            acc_penalty = torch.mean(acc_use ** 2, dim=-1)  # 使用mean而不是sum，避免过大
+            # 注意：此处返回 e^{+acc_penalty}，惩罚由外部负权重实现
             return torch.exp(-acc_penalty)
         else:
             return torch.ones(self.env.num_envs, device=self.env.device)
@@ -170,6 +197,32 @@ class RecoveryRewardsV2:
         r = torch.exp(-beta * v2_contact_mean.squeeze(-1))
         return r
 
+    def _reward_multi_contact(self):
+        """鼓励多足着地（门控版）
+
+        - 基本项：r_c = min(#contacts, 3) / 3
+        - 门控：高度与竖直度不过低时有效，避免“趴地取巧”
+        """
+        if not hasattr(self.env, 'feet_indices') or self.env.feet_indices.numel() == 0:
+            return torch.zeros(self.env.num_envs, device=self.env.device)
+
+        # 接触计数（z向接触力阈值）
+        cf = self.env.contact_forces[:, self.env.feet_indices, 2]
+        contact_mask = (cf > 1.0).float()
+        num_c = torch.clamp(contact_mask.sum(dim=1), max=3.0)
+        r_c = num_c / 3.0
+
+        # 高度/竖直度门控（sigmoid 平滑）
+        h = self.env.base_pos[:, 2]
+        h_tgt = getattr(self.env.cfg.rewards, 'base_height_target', 0.36)
+        # 允许在略低于目标时给一定奖励，阈值取 ~0.22m
+        h_gate = torch.sigmoid(20.0 * (h - 0.22))
+
+        upright = -self.env.projected_gravity[:, 2]  # 1.0 为完全竖直
+        u_gate = torch.sigmoid(20.0 * (upright - 0.8))
+
+        return r_c * h_gate * u_gate
+
     # ============ 辅助函数 ============
     
     def get_success_mask(self):
@@ -194,5 +247,3 @@ class RecoveryRewardsV2:
                    (base_height > beta_h_succ * h_thr) &
                    (posture_diff < posture_thr_succ))
         return success
-
-        

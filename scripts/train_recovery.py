@@ -46,24 +46,25 @@ def train_go2w_recovery(headless=True):
 
     # Recovery专用奖励权重设计 - 突出关节角度目标
     # 基础奖励（总是计算）
-    Cfg.reward_scales.posture = 2.0            # 最高权重：强力鼓励达到目标关节角度
-    Cfg.reward_scales.height = 1.0              # 中等权重：配合关节角度的高度变化
-    Cfg.reward_scales.orientation = 1.0         # 最低权重：基本都竖直，不是主要难点
+    Cfg.reward_scales.posture = 5.0            # 最高权重：强力鼓励达到目标关节角度
+    Cfg.reward_scales.height = 2             # 中等权重：配合关节角度的高度变化
+    Cfg.reward_scales.orientation = 1         # 最低权重：基本都竖直，不是主要难点
     Cfg.reward_scales.time_penalty = 0       # k_time = 0.02 (论文值，取绝对值)
-    Cfg.reward_scales.nonfoot_impact = 1e-2      # 大幅增加碰撞惩罚，防止机器人趴下作弊
+    Cfg.reward_scales.nonfoot_impact = 1e-3      # 大幅增加碰撞惩罚，防止机器人趴下作弊
     
     # 精细化奖励项（直接启用，不需要课程学习）
     # 注意：这些函数内部已经是exp(-x)形式，自带惩罚机制，权重应为正
-    Cfg.reward_scales.smoothness = 0.5          # 正值：奖励平滑运动 (exp(-diff))
-    Cfg.reward_scales.joint_acc = 0.08          # 正值：奖励小加速度 (exp(-acc))
-    Cfg.reward_scales.power = 0.008             # 正值：奖励低功耗 (exp(-power))
-    Cfg.reward_scales.angvel = 0.1              # 正值：奖励小角速度 (exp(-angvel))
+    Cfg.reward_scales.smoothness = 0#1e-4          # 正值：奖励平滑运动 (exp(-diff))
+    Cfg.reward_scales.joint_acc = 0#0.8          # 正值：奖励小加速度 (exp(-acc))
+    Cfg.reward_scales.power = 0#0.008             # 正值：奖励低功耗 (exp(-power))
+    Cfg.reward_scales.angvel = 0.1#0.1              # 正值：奖励小角速度 (exp(-angvel))
     
     # 成功奖励
     Cfg.reward_scales.success_bonus = 8.0       # k_success = 8.0 (论文值)
     # 轮子相关奖励（鼓励停轮、减少滑移）
-    Cfg.reward_scales.wheel_speed_still = 0
-    Cfg.reward_scales.wheel_slip = 0
+    Cfg.reward_scales.wheel_speed_still = 0.1
+    Cfg.reward_scales.wheel_slip = 0.1
+    Cfg.reward_scales.multi_contact =  5.0
 
     # Set reward function container  
     Cfg.rewards.reward_container_name = "RecoveryRewardsV2"
@@ -87,8 +88,8 @@ def train_go2w_recovery(headless=True):
     # Cfg.domain_rand.gravity_impulse_duration = 0.99
     
     # Training parameter adjustment
-    Cfg.env.episode_length_s = 15  # Each episode 15 seconds
-    # 动作幅度限制：恢复任务中将动作裁剪在 [-1, 1] 区间，避免轮子/关节目标过激
+    Cfg.env.episode_length_s = 5  # Each episode 15 seconds
+    # 动作幅度限制：恢复任务中将动作裁剪在 [-10, 10] 区间，避免轮子/关节目标过激
     Cfg.normalization.clip_actions = 10.0
     
     # Enable video recording like original project
