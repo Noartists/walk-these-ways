@@ -64,7 +64,7 @@ def train_go2w_recovery(headless=True):
     # 轮子相关奖励（鼓励停轮、减少滑移）
     Cfg.reward_scales.wheel_speed_still = 0.1
     Cfg.reward_scales.wheel_slip = 0.1
-    Cfg.reward_scales.multi_contact =  5.0
+    Cfg.reward_scales.multi_contact =  0.0
 
     # Set reward function container  
     Cfg.rewards.reward_container_name = "RecoveryRewardsV2"
@@ -91,7 +91,7 @@ def train_go2w_recovery(headless=True):
     Cfg.env.episode_length_s = 5  # Each episode 15 seconds
     # 动作幅度限制：恢复任务中将动作裁剪在 [-10, 10] 区间，避免轮子/关节目标过激
     Cfg.normalization.clip_actions = 10.0
-    
+    Cfg.env.debug_rew_stats_every = 100
     # Enable video recording like original project
     Cfg.env.record_video = True
     Cfg.env.num_recording_envs = 1

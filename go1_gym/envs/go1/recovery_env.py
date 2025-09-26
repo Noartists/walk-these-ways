@@ -36,6 +36,9 @@ class RecoveryEnv(LeggedRobot):
         self._dbg_print_every = int(getattr(cfg.env, 'debug_print_every', 0) or 0)
         self._dbg_step = 0
         self._dbg_once_printed = False
+        # Reward stats debug (every N calls to compute_reward; 0 to disable)
+        self._rew_dbg_every = int(getattr(cfg.env, 'debug_rew_stats_every', 0) or 0)
+        self._rew_dbg_counter = 0
         
         # 定义站立姿态（目标姿态）用于奖励计算 - 独立于default_dof_pos
         standing_angles = torch.zeros(self.num_dof, device=self.device)
@@ -632,8 +635,8 @@ class RecoveryEnv(LeggedRobot):
         self.obs_buf = torch.cat((
             self.projected_gravity,                                    # 3维：重力向量
             self.base_ang_vel * self.obs_scales.ang_vel,              # 3维：机体角速度  
-            (self.dof_pos[:, :self.num_actuated_dof] - 
-             self.default_dof_pos[:, :self.num_actuated_dof]) * self.obs_scales.dof_pos,  # 16维：关节位置
+            (self.standing_dof_pos[:, :self.num_actuated_dof] - 
+             self.dof_pos[:, :self.num_actuated_dof]) * self.obs_scales.dof_pos,  # 16维：当前位置 - 目标位置
             self.dof_vel[:, :self.num_actuated_dof] * self.obs_scales.dof_vel,            # 16维：关节速度
             self.actions,                                              # 16维：当前动作
             self.last_actions,                                         # 16维：上一时刻动作
@@ -667,11 +670,14 @@ class RecoveryEnv(LeggedRobot):
         # reward_container已在_prepare_reward_function中创建，无需重复创建
         
         self.rew_buf[:] = 0.
+        # 收集每个分量（已乘权重后的）用于调试统计
+        comp_contribs = []
         for i in range(len(self.reward_functions)):
             name = self.reward_names[i]
-            rew = self.reward_functions[i]() * self.reward_scales[name]
-            self.rew_buf += rew
-            self.episode_sums[name] += rew
+            rew_i = self.reward_functions[i]() * self.reward_scales[name]
+            comp_contribs.append(rew_i)
+            self.rew_buf += rew_i
+            self.episode_sums[name] += rew_i
 
         if self.cfg.rewards.only_positive_rewards:
             self.rew_buf[:] = torch.clip(self.rew_buf[:], min=0.)
@@ -684,6 +690,36 @@ class RecoveryEnv(LeggedRobot):
         # Clip reward if necessary
         if self.cfg.rewards.max_reward is not None:
             self.rew_buf = torch.clamp(self.rew_buf, max=self.cfg.rewards.max_reward)
+
+        # -------- Debug: reward stats & finite checks (no mutation) --------
+        if self._rew_dbg_every and self._rew_dbg_every > 0:
+            self._rew_dbg_counter += 1
+            if (self._rew_dbg_counter % self._rew_dbg_every) == 0:
+                def q95(x: torch.Tensor):
+                    try:
+                        return torch.quantile(x, 0.95)
+                    except Exception:
+                        return torch.max(x)
+                try:
+                    lines = []
+                    for name, contrib in zip(self.reward_names, comp_contribs):
+                        v = contrib.detach()
+                        isf = torch.isfinite(v)
+                        nf = int((~isf).sum().item())
+                        mean_v = float(v[isf].mean().cpu()) if isf.any() else float('nan')
+                        p95_v = float(q95(v[isf]).cpu()) if isf.any() else float('nan')
+                        max_v = float(v[isf].max().cpu()) if isf.any() else float('nan')
+                        lines.append(f"{name}: mean={mean_v:.4f}, p95={p95_v:.4f}, max={max_v:.4f}, nonfinite={nf}")
+                    tot = self.rew_buf.detach()
+                    isf_tot = torch.isfinite(tot)
+                    mean_tot = float(tot[isf_tot].mean().cpu()) if isf_tot.any() else float('nan')
+                    p95_tot = float(q95(tot[isf_tot]).cpu()) if isf_tot.any() else float('nan')
+                    max_tot = float(tot[isf_tot].max().cpu()) if isf_tot.any() else float('nan')
+                    nf_tot = int((~isf_tot).sum().item())
+                    print("[REW STATS] " + " | ".join(lines))
+                    print(f"[REW STATS] total: mean={mean_tot:.4f}, p95={p95_tot:.4f}, max={max_tot:.4f}, nonfinite={nf_tot}")
+                except Exception:
+                    pass
 
     def _compute_torques(self, actions):
         """Recovery 任务采用定制的扭矩计算（腿：位置式PD + 动作增量；轮：仅阻尼）。

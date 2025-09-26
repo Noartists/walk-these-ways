@@ -164,7 +164,7 @@ class RecoveryRewardsV2:
         wheel_vel = self.env.dof_vel[:, self.env.wheel_indices]
 
         # 接触门控 [N, 4]
-        cf = self.env.contact_forces[:, self.env.feet_indices, 2]
+        cf = self.env.contact_forces[:, self.env.wheel_indices, 2]
         contact_mask = (cf > 1.0).float()
 
         # 仅在接触时度量角速度，避免空中也被惩罚
@@ -177,17 +177,17 @@ class RecoveryRewardsV2:
 
     def _reward_wheel_slip(self):
         """在轮子接触地面时，惩罚轮子切向线速度（更贴近打滑本质）"""
-        if not hasattr(self.env, 'feet_indices') or self.env.feet_indices.numel() == 0:
+        if not hasattr(self.env, 'wheel_indices') or self.env.wheel_indices.numel() == 0:
             return torch.ones(self.env.num_envs, device=self.env.device)
 
         # 轮子刚体线速度 [N, 4, 3]
         rb = self.env.rigid_body_state.view(self.env.num_envs, self.env.num_bodies, 13)
-        v = rb[:, self.env.feet_indices, 7:10]
+        v = rb[:, self.env.wheel_indices, 7:10]
         # 取水平切向速度范数（x,y）
         v_tan = torch.norm(v[:, :, :2], dim=-1)
 
         # 接触门控 [N, 4]
-        cf = self.env.contact_forces[:, self.env.feet_indices, 2]
+        cf = self.env.contact_forces[:, self.env.wheel_indices, 2]
         contact_mask = (cf > 1.0).float()
 
         denom = torch.clamp(contact_mask.sum(dim=1, keepdim=True), min=1.0)
@@ -198,30 +198,21 @@ class RecoveryRewardsV2:
         return r
 
     def _reward_multi_contact(self):
-        """鼓励多足着地（门控版）
+        """鼓励多足着地（纯接触奖励）
 
-        - 基本项：r_c = min(#contacts, 3) / 3
-        - 门控：高度与竖直度不过低时有效，避免“趴地取巧”
+        - 基本项：r_c = min(#contacts, 4) / 4
+        - 不加任何门控，任何状态下都鼓励更多接触
         """
-        if not hasattr(self.env, 'feet_indices') or self.env.feet_indices.numel() == 0:
+        if not hasattr(self.env, 'wheel_indices') or self.env.wheel_indices.numel() == 0:
             return torch.zeros(self.env.num_envs, device=self.env.device)
 
         # 接触计数（z向接触力阈值）
-        cf = self.env.contact_forces[:, self.env.feet_indices, 2]
+        cf = self.env.contact_forces[:, self.env.wheel_indices, 2]
         contact_mask = (cf > 1.0).float()
-        num_c = torch.clamp(contact_mask.sum(dim=1), max=3.0)
-        r_c = num_c / 3.0
+        num_c = torch.clamp(contact_mask.sum(dim=1), max=4.0)
+        r_c = num_c / 4.0
 
-        # 高度/竖直度门控（sigmoid 平滑）
-        h = self.env.base_pos[:, 2]
-        h_tgt = getattr(self.env.cfg.rewards, 'base_height_target', 0.36)
-        # 允许在略低于目标时给一定奖励，阈值取 ~0.22m
-        h_gate = torch.sigmoid(20.0 * (h - 0.22))
-
-        upright = -self.env.projected_gravity[:, 2]  # 1.0 为完全竖直
-        u_gate = torch.sigmoid(20.0 * (upright - 0.8))
-
-        return r_c * h_gate * u_gate
+        return r_c
 
     # ============ 辅助函数 ============
     
